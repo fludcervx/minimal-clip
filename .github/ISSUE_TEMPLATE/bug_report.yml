@@ -1,0 +1,43 @@
+name: Bug report
+description: Report a Minimal Clip problem without private data
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please redact window titles, usernames and paths. Never attach full config/profiles, credentials or personal recordings by default.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Expected behavior, actual behavior, and steps to reproduce.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Minimal Clip version
+      placeholder: 0.5.0 / source revision
+  - type: input
+    id: system
+    attributes:
+      label: Windows version and GPU
+  - type: dropdown
+    id: source
+    attributes:
+      label: Capture mode
+      options:
+        - Entire screen
+        - One window
+        - Program
+  - type: textarea
+    id: state
+    attributes:
+      label: Recording and selection state
+      description: Was automatic profile selection enabled? Was the source locked, covered, minimized or changing? Was a clip saving or a session recording?
+  - type: textarea
+    id: log
+    attributes:
+      label: Optional redacted log excerpt
+      description: Relevant lines only from the local minimal-clip log. Remove private titles, usernames, paths and identifiers first.
+      render: text

@@ -1,0 +1,9 @@
+* text=auto
+*.png binary
+*.cso binary
+# Legacy upstream ports/packing scripts are not part of Minimal Clip releases.
+/c export-ignore
+/build-tiny.ps1 export-ignore
+# Historical upstream marketing assets are not Minimal Clip screenshots.
+/docs/*.png export-ignore
+/docs/*.svg export-ignore
