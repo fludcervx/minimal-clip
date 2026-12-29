@@ -10,10 +10,14 @@ pub enum Theme {
     Light,
     Dark,
     Paper,
+    Ink,
+    Copper,
 }
 
 impl Theme {
-    pub const ALL: [Theme; 4] = [Theme::System, Theme::Light, Theme::Dark, Theme::Paper];
+    pub const ALL: [Theme; 6] = [Theme::System, Theme::Light, Theme::Dark, Theme::Paper, Theme::Ink, Theme::Copper];
+    // Legacy "light" configs remain readable; new selections use Windows appearance.
+    pub const SELECTABLE: [Theme; 5] = [Theme::System, Theme::Dark, Theme::Paper, Theme::Ink, Theme::Copper];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -21,6 +25,8 @@ impl Theme {
             Theme::Light => "light",
             Theme::Dark => "dark",
             Theme::Paper => "paper",
+            Theme::Ink => "ink",
+            Theme::Copper => "copper",
         }
     }
 }
@@ -706,6 +712,13 @@ fps = nope
 }
 #[test]
 fn appearance_round_trip_legacy_and_invalid_drafts() {
+    for theme in Theme::ALL {
+        let mut source = Config::default();
+        source.theme = theme;
+        let mut roundtrip = Config::default();
+        roundtrip.parse(&source.to_toml());
+        assert_eq!(source, roundtrip);
+    }
     let mut cfg = Config::default();
     assert_eq!(cfg.theme, Theme::Paper);
     assert_eq!(cfg.glass_tint, 37);

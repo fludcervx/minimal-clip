@@ -14,9 +14,10 @@ Minimal Clip builds on [Bufferless by veyzyn](https://github.com/veyzyn/bufferle
 - Local saved-app profiles for capture quality, durations and audio choices. Remember an app once; Use restores its choices into the settings draft.
 - Optional automatic selection of approved saved apps, highest priority first. Manual source selection locks the source. Automatic selection never starts a stopped recorder or interrupts a recording/save.
 - Tray, global shortcuts, normal recording, graceful Stop/Exit and bounded native capture recovery.
-- Fludworks Paper/Ink/Signal/Moss and violet-glass appearance, custom accent, adjustable tint and a short Settings guide.
+- Fludworks Paper, Ink, Burnished Copper and violet-glass appearance, custom accent, adjustable tint and a short Settings guide. [Palette reference](docs/fludworks-palettes.md).
+- Read-only in-app Library lists local MP4s with Play, Refresh and Open folder. Scans run in the background; up to 100 files are shown from a bounded scan. Files stay in the chosen output folder.
 
-No account, telemetry, subscription, Python/FFmpeg installation, game injection or recorder overlay. No runtime speech model or browser shell is bundled. Clip library and voice triggers remain planned.
+No account, telemetry, subscription, Python/FFmpeg installation, game injection or recorder overlay. No runtime speech model or browser shell is bundled. Thumbnail galleries and voice triggers remain planned.
 
 ## Quick start
 

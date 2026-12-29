@@ -18,6 +18,7 @@ mod cursor;
 mod encoder;
 mod icon;
 mod jobs;
+mod library;
 mod logging;
 mod mux;
 mod pipeline;

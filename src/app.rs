@@ -160,7 +160,19 @@ pub fn record_label() -> String {
     .unwrap_or_else(|| "Start recording".into())
 }
 pub fn open_clips() {
-    with_app(|a| open_folder(&a.cfg.save_folder, a.last_clip.as_ref()));
+    open_clips_with(open_folder);
+}
+fn open_clips_with(open: impl FnOnce(&str, Option<&String>)) {
+    // ShellExecute can dispatch timer/UI messages. Release APP before calling it.
+    if let Some((folder, clip)) = with_app(|a| (a.cfg.save_folder.clone(), a.last_clip.clone())) {
+        open(&folder, clip.as_ref());
+    }
+}
+pub fn open_library_clip(path: &str) {
+    let file = wide(path);
+    unsafe {
+        ShellExecuteW(None, w!("open"), PCWSTR(file.as_ptr()), None, None, SW_SHOWNORMAL);
+    }
 }
 pub fn open_latest() {
     let last = with_app(|a| a.last_clip.clone()).flatten();
@@ -198,7 +210,9 @@ pub fn dashboard_state(requested: u32) -> DashboardState {
                 CaptureState::Stopped => "Stopped · screen/audio off; replay cleared".into(),
                 CaptureState::Stopping => "Stopping capture · finishing files...".into(),
                 CaptureState::Active if recovery.is_some() => recovery.unwrap(),
-                CaptureState::Active if recent => format!("Buffering · {seconds}s / {}s history", a.cfg.replay_seconds),
+                CaptureState::Active if recent => {
+                    format!("Live · buffering {seconds}s / {}s history", a.cfg.replay_seconds)
+                }
                 CaptureState::Active => "Waiting for source · open or restore the chosen window".into(),
             }
         };
@@ -1069,6 +1083,45 @@ fn show_menu(hwnd: HWND, cfg: &Config, recording: Option<bool>, capture: Capture
 #[cfg(test)]
 mod integration_tests {
     use super::*;
+
+    #[test]
+    fn folder_action_releases_app_before_shell_reentry() {
+        let cfg = Config::default();
+        let app = App {
+            hwnd: HWND::default(),
+            ring: Arc::new(Mutex::new(Ring::new(cfg.replay_seconds))),
+            recording: None,
+            pipeline: None,
+            capture_state: CaptureState::Stopped,
+            capture_stop: None,
+            icons: TrayIcons::new(),
+            showing_error: false,
+            taskbar_created: 0,
+            hotkey_ok: false,
+            record_hotkey_ok: false,
+            last_clip: Some("sample.mp4".into()),
+            last_save_message: String::new(),
+            saves: Jobs::new(MAX_SAVES),
+            quitting: false,
+            profile_selector: Default::default(),
+            next_profile_check: 0,
+            cfg,
+        };
+        APP.with(|slot| {
+            assert!(slot.borrow().is_none());
+            *slot.borrow_mut() = Some(app);
+        });
+        let mut called = false;
+        open_clips_with(|folder, clip| {
+            called = true;
+            // Simulate the nested recorder-state read Windows can trigger during ShellExecute.
+            assert!(APP.with(|slot| slot.try_borrow_mut().is_ok()));
+            assert_eq!(current_config().save_folder, folder);
+            assert_eq!(clip.map(String::as_str), Some("sample.mp4"));
+        });
+        APP.with(|slot| slot.borrow_mut().take());
+        assert!(called);
+    }
 
     #[test]
     #[ignore = "opens the full dashboard with live capture and optional preview duration"]

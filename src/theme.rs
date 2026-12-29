@@ -26,6 +26,7 @@ pub fn is_dark(theme: Theme) -> bool {
         Theme::Light => false,
         Theme::Dark => true,
         Theme::Paper => false,
+        Theme::Ink | Theme::Copper => true,
     }
 }
 
@@ -103,6 +104,26 @@ pub fn contrasting_text(color: COLORREF) -> COLORREF {
 mod tests {
     use super::*;
     #[test]
+    fn ink_and_copper_preserve_custom_accents_and_tints() {
+        for (theme, base, accent) in [
+            (Theme::Ink, rgb(0x20, 0x21, 0x1d), rgb(0xe1, 0x76, 0x42)),
+            (Theme::Copper, rgb(0x25, 0x1a, 0x15), rgb(0xc9, 0x8a, 0x60)),
+        ] {
+            let mut cfg = crate::config::Config::default();
+            cfg.theme = theme;
+            cfg.glass_tint = 29;
+            let preset = Palette::from_config(&cfg);
+            assert!(preset.dark);
+            assert_eq!(preset.background_color, base);
+            assert_eq!(preset.accent, accent);
+            assert_eq!(preset.tint, (29u32 * 255 / 100) as u8);
+            cfg.accent = "#123456".into();
+            let custom = Palette::from_config(&cfg);
+            assert_eq!(custom.accent, parse_color("#123456").unwrap());
+            assert_eq!(custom.background_color, base);
+        }
+    }
+    #[test]
     fn colors_are_strict_and_accent_labels_choose_readable_polarity() {
         assert_eq!(parse_color("#E17642"), Some(rgb(0xe1, 0x76, 0x42)));
         for invalid in ["red", "#fff", "#FFFFFFFF", "#12🟠", "#GG0000", " #20211D"] {
@@ -127,6 +148,20 @@ impl Palette {
             p.text = rgb(0x20, 0x21, 0x1d);
             p.dim_text = rgb(0x59, 0x5b, 0x50);
             p.accent = rgb(0xe1, 0x76, 0x42);
+        }
+        if matches!(cfg.theme, Theme::Ink | Theme::Copper) {
+            let copper = cfg.theme == Theme::Copper;
+            p.background_color = if copper { rgb(0x25, 0x1a, 0x15) } else { rgb(0x20, 0x21, 0x1d) };
+            p.field_color = if copper { rgb(0x2a, 0x1c, 0x16) } else { rgb(0x2d, 0x2e, 0x28) };
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::DeleteObject(p.background.into());
+                let _ = windows::Win32::Graphics::Gdi::DeleteObject(p.field.into());
+                p.background = CreateSolidBrush(p.background_color);
+                p.field = CreateSolidBrush(p.field_color);
+            }
+            p.text = if copper { rgb(0xf0, 0xe7, 0xdb) } else { rgb(0xf0, 0xed, 0xe4) };
+            p.dim_text = rgb(0xc4, 0xbf, 0xae);
+            p.accent = if copper { rgb(0xc9, 0x8a, 0x60) } else { rgb(0xe1, 0x76, 0x42) };
         }
         if let Some(accent) = parse_color(&cfg.accent) {
             p.accent = accent;

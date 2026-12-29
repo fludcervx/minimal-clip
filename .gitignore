@@ -10,7 +10,7 @@
 *.wav
 *.log
 *.part
-config.toml
+/config.toml
 .env
 .env.*
 *.pfx

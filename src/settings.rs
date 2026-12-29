@@ -77,6 +77,11 @@ const ID_PROFILE_USE: i32 = 201;
 const ID_PROFILE_REMOVE: i32 = 202;
 const ID_AUTO_PROFILE: i32 = 203;
 const ID_SOURCE_LOCK: i32 = 204;
+const ID_LIBRARY: i32 = 205;
+const ID_LIBRARY_REFRESH: i32 = 206;
+const ID_LIBRARY_PLAY: i32 = 207;
+const ID_LIBRARY_STATUS: i32 = 208;
+const ID_LIBRARY_FOLDER: i32 = 209;
 const ID_TARGET_WINDOW: i32 = 138;
 const ID_TARGET_REFRESH: i32 = 139;
 const ID_TARGET_HINT: i32 = 140;
@@ -136,11 +141,60 @@ const LENGTHS: [(u32, &str); 10] = [
 ];
 const RESOLUTIONS: [(u32, &str); 5] = [(0, "Native"), (1440, "1440p"), (1080, "1080p"), (900, "900p"), (720, "720p")];
 const FRAME_RATES: [u32; 8] = [30, 60, 90, 120, 144, 165, 240, 360];
-const THEMES: [&str; 4] = ["Same as Windows", "Light", "Violet glass", "Paper / Ink / Signal / Moss"];
+const THEMES: [&str; 5] = ["Follow Windows", "Violet glass", "Paper / Ink / Signal / Moss", "Ink", "Burnished Copper"];
 
 #[cfg(test)]
 mod integration_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "opens native library and appearance controls with disposable files, without capture"]
+    fn library_navigation_and_appearance_are_read_only_drafts() {
+        unsafe {
+            let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+                dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+                dwICC: ICC_STANDARD_CLASSES,
+            });
+        }
+        let dir = crate::test_support::TestDir::new();
+        std::fs::write(dir.file("sample.mp4"), b"fixture").unwrap();
+        let cfg = Config { save_folder: dir.0.to_string_lossy().into_owned(), theme: Theme::Ink, ..Config::default() };
+        open(cfg.clone());
+        let root = window().unwrap();
+        unsafe {
+            SendMessageW(root, WM_COMMAND, Some(WPARAM((ID_NAV + 4) as usize)), None);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            STATE.with(|state| state.borrow().as_ref().unwrap().poll_library());
+            if STATE.with(|state| state.borrow().as_ref().unwrap().library_pending.borrow().is_none()) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(send(root, ID_LIBRARY, LB_GETCOUNT, 0, 0), 1);
+        assert!(unsafe { IsWindowVisible(item(root, ID_LIBRARY)) }.as_bool());
+        assert!(!unsafe { IsWindowVisible(item(root, ID_FOLDER)) }.as_bool());
+        assert!(unsafe { IsWindowEnabled(item(root, ID_LIBRARY_PLAY)) }.as_bool());
+        unsafe {
+            SendMessageW(root, WM_COMMAND, Some(WPARAM((ID_NAV + 3) as usize)), None);
+        }
+        for (i, theme) in Theme::SELECTABLE.iter().enumerate() {
+            send(root, ID_THEME, CB_SETCURSEL, i, 0);
+            STATE.with(|state| {
+                let form = state.borrow();
+                let form = form.as_ref().unwrap();
+                assert_eq!(form.read().theme, *theme);
+                assert_eq!(form.cfg, cfg);
+            });
+        }
+        assert!(!unsafe { IsWindowVisible(item(root, ID_LIBRARY)) }.as_bool());
+        unsafe {
+            DestroyWindow(root).unwrap();
+        }
+        assert_eq!(std::fs::read(dir.file("sample.mp4")).unwrap(), b"fixture");
+    }
 
     #[test]
     fn glass_text_preserves_background_across_palettes_and_tints() {
@@ -153,7 +207,7 @@ mod integration_tests {
             let _ = ReleaseDC(None, screen);
             let old = SelectObject(dc, bitmap.into());
             let rc = RECT { left: 0, top: 0, right: 320, bottom: 90 };
-            for theme in [Theme::Dark, Theme::Paper, Theme::Light] {
+            for theme in [Theme::Dark, Theme::Paper, Theme::Light, Theme::Ink, Theme::Copper] {
                 for tint in [0, 28, 37, 100] {
                     let mut cfg = Config::default();
                     cfg.theme = theme;
@@ -639,6 +693,8 @@ struct Settings {
     profile_rules: RefCell<Vec<String>>,
     meter_offset: Cell<usize>,
     last_target_refresh: Cell<i64>,
+    library: RefCell<Vec<crate::library::Clip>>,
+    library_pending: RefCell<Option<crate::library::Pending>>,
 }
 
 static STATE: UiCell<RefCell<Option<Settings>>> = UiCell::new(RefCell::new(None));
@@ -783,6 +839,10 @@ pub fn open(cfg: Config) {
         let _ =
             SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS.0, ncm.cbSize, Some(&mut ncm as *mut _ as _), 0, dpi);
         ncm.lfMessageFont.lfHeight = -(15 * dpi as i32 / 96);
+        // Native variable font when available; GDI substitutes on older Windows.
+        let face = wide("Segoe UI Variable Text");
+        ncm.lfMessageFont.lfFaceName.fill(0);
+        ncm.lfMessageFont.lfFaceName[..face.len()].copy_from_slice(&face);
         let _ = BufferedPaintInit();
         let font = CreateFontIndirectW(&ncm.lfMessageFont);
         let mut heading = ncm.lfMessageFont;
@@ -823,6 +883,8 @@ pub fn open(cfg: Config) {
             profile_rules,
             meter_offset: Cell::new(0),
             last_target_refresh: Cell::new(0),
+            library: RefCell::new(Vec::new()),
+            library_pending: RefCell::new(None),
         };
         let (w, h) = state.build(dpi);
 
@@ -968,13 +1030,13 @@ impl Settings {
 
         self.page.set(PAGE_ALL);
         heading("Minimal Clip", s(20), s(24));
-        static_text(-1, "Fludworks. / Local MP4", (s(20), s(58), s(160), row_h));
-        for (i, title) in ["Dashboard", "Capture", "Audio", "Settings"].iter().enumerate() {
+        static_text(-1, "by Fludworks", (s(20), s(58), s(160), row_h));
+        for (i, title) in ["Dashboard", "Capture", "Audio", "Settings", "Library"].iter().enumerate() {
             button(ID_NAV + i as i32, title, BS_OWNERDRAW, (s(16), s(112 + i as i32 * 48), s(160), s(38)));
         }
         static_text(-1, "No overlay.\r\nClose returns to tray.", (s(20), s(566), s(155), s(50)));
         button(ID_CAPTURE, "Stop capture", BS_PUSHBUTTON, (s(16), s(620), s(160), s(38)));
-        button(ID_OPEN, "Open clips", BS_PUSHBUTTON, (s(862), s(500), s(190), s(36)));
+        button(ID_OPEN, "Open folder", BS_PUSHBUTTON, (s(862), s(500), s(190), s(36)));
         button(ID_OPEN_LAST, "Open latest", BS_PUSHBUTTON, (s(862), s(548), s(190), s(36)));
         button(ID_EXIT, "Exit app", BS_PUSHBUTTON, (s(16), s(668), s(160), s(38)));
         static_text(ID_APPLIED, "Changes apply only when you save settings.", (s(230), s(708), s(580), s(30)));
@@ -1196,7 +1258,7 @@ impl Settings {
         y += row;
         label("Appearance", x, y);
         let themes: Vec<String> = THEMES.iter().map(|t| t.to_string()).collect();
-        combo(ID_THEME, cx, y, &themes, Theme::ALL.iter().position(|&t| t == cfg.theme).unwrap_or(0));
+        combo(ID_THEME, cx, y, &themes, Theme::SELECTABLE.iter().position(|&t| t == cfg.theme).unwrap_or(0));
         y += row;
         label("Accent / tint (%)", x, y);
         edit(ID_ACCENT, &cfg.accent, ES_AUTOHSCROLL as u32, (cx, y, s(125), row_h));
@@ -1234,6 +1296,26 @@ impl Settings {
             (x, s(112), s(560), s(490)),
         );
         button(ID_GUIDE_BACK, "Back to Settings", BS_PUSHBUTTON, (x, s(614), s(200), s(36)));
+        self.page.set(5);
+        heading("Clip library", x, s(24));
+        static_text(-1, "Local MP4s · newest first · no uploads", (x, s(120), s(550), row_h));
+        let list = self.create(
+            w!("LISTBOX"),
+            "",
+            LBS_NOTIFY as u32 | WS_VSCROLL.0 | WS_TABSTOP.0 | LBS_NOINTEGRALHEIGHT as u32,
+            Default::default(),
+            (x, s(166), s(550), s(350)),
+            ID_LIBRARY,
+            font,
+        );
+        p.apply_to_control(list, w!("DarkMode_Explorer"));
+        static_text(ID_LIBRARY_STATUS, "Open Library to load clips.", (x, s(530), s(550), s(70)));
+        button(ID_LIBRARY_PLAY, "Play selected", BS_PUSHBUTTON, (x, s(610), s(170), s(36)));
+        button(ID_LIBRARY_REFRESH, "Refresh", BS_PUSHBUTTON, (s(415), s(610), s(120), s(36)));
+        button(ID_LIBRARY_FOLDER, "Open folder", BS_PUSHBUTTON, (s(550), s(610), s(170), s(36)));
+        unsafe {
+            let _ = EnableWindow(item(self.hwnd, ID_LIBRARY_PLAY), false);
+        }
         let durations: Vec<u32> = LENGTHS.iter().map(|l| l.0).collect();
         for (id, selected) in [(ID_LENGTH, cfg.replay_seconds), (ID_CLIP_LENGTH, cfg.clip_seconds)] {
             numeric_options(self.hwnd, id, &durations, selected, &[cfg.replay_seconds, cfg.clip_seconds]);
@@ -1259,7 +1341,7 @@ impl Settings {
         }
         self.update_dependent();
         unsafe {
-            for i in 0..4 {
+            for i in 0..5 {
                 let _ = InvalidateRect(Some(item(self.hwnd, ID_NAV + i)), None, false);
             }
             let focus = GetFocus();
@@ -1267,6 +1349,63 @@ impl Settings {
                 let _ = SetFocus(Some(self.hwnd));
             }
             let _ = InvalidateRect(Some(self.hwnd), None, true);
+        }
+        if page == 5 {
+            self.refresh_library();
+        }
+    }
+
+    fn refresh_library(&self) {
+        if self.library_pending.borrow().is_some() {
+            return;
+        }
+        let folder = self.cfg.save_folder.clone();
+        set_text(item(self.hwnd, ID_LIBRARY_STATUS), "Reading clip folder...");
+        unsafe {
+            let _ = EnableWindow(item(self.hwnd, ID_LIBRARY_REFRESH), false);
+        }
+        match crate::library::start(folder) {
+            Ok(pending) => *self.library_pending.borrow_mut() = Some(pending),
+            Err(e) => {
+                set_text(item(self.hwnd, ID_LIBRARY_STATUS), &format!("Cannot start library: {e}"));
+                unsafe {
+                    let _ = EnableWindow(item(self.hwnd, ID_LIBRARY_REFRESH), true);
+                }
+            }
+        }
+    }
+
+    fn poll_library(&self) {
+        let result = self.library_pending.borrow().as_ref().and_then(|pending| pending.lock().take());
+        let Some(result) = result else { return };
+        self.library_pending.borrow_mut().take();
+        send(self.hwnd, ID_LIBRARY, LB_RESETCONTENT, 0, 0);
+        self.library.borrow_mut().clear();
+        let status = match result {
+            Ok(listing) => {
+                for clip in &listing.clips {
+                    let label = wide(&format!("{}  ·  {} MB", clip.name, clip.bytes / 1_000_000));
+                    send(self.hwnd, ID_LIBRARY, LB_ADDSTRING, 0, label.as_ptr() as isize);
+                }
+                let status = if listing.clips.is_empty() {
+                    "No MP4 clips yet. Save a moment, then Refresh.".into()
+                } else if listing.limited {
+                    "Showing up to 100 clips from a bounded scan. Open folder for all files.".into()
+                } else {
+                    format!("{} clips · Select and Play, or double-click. Refresh after saving.", listing.clips.len())
+                };
+                *self.library.borrow_mut() = listing.clips;
+                if !self.library.borrow().is_empty() {
+                    send(self.hwnd, ID_LIBRARY, LB_SETCURSEL, 0, 0);
+                }
+                status
+            }
+            Err(message) => message,
+        };
+        set_text(item(self.hwnd, ID_LIBRARY_STATUS), &status);
+        unsafe {
+            let _ = EnableWindow(item(self.hwnd, ID_LIBRARY_REFRESH), true);
+            let _ = EnableWindow(item(self.hwnd, ID_LIBRARY_PLAY), !self.library.borrow().is_empty());
         }
     }
 
@@ -1386,7 +1525,8 @@ impl Settings {
         cfg.save_sound = checked(h, ID_SOUND);
         cfg.save_sound_file = window_text(item(h, ID_SOUND_FILE)).trim().to_string();
         cfg.notifications = checked(h, ID_NOTIFY);
-        cfg.theme = Theme::ALL[combo_index(h, ID_THEME).min(Theme::ALL.len() - 1)];
+        let choice = Theme::SELECTABLE[combo_index(h, ID_THEME).min(Theme::SELECTABLE.len() - 1)];
+        cfg.theme = choice;
         cfg.accent = window_text(item(h, ID_ACCENT)).trim().to_string();
         cfg.glass_tint = window_text(item(h, ID_TINT)).trim().parse().unwrap_or(101);
         cfg.start_with_windows = checked(h, ID_AUTOSTART);
@@ -1584,7 +1724,7 @@ unsafe extern "system" fn rounded_input_proc(
                         .min(rc.bottom / 2);
                     let control_id = GetDlgCtrlID(hwnd);
                     let sidebar = p.paper
-                        && ((ID_NAV..=ID_NAV + 3).contains(&control_id) || matches!(control_id, ID_CAPTURE | ID_EXIT));
+                        && ((ID_NAV..=ID_NAV + 4).contains(&control_id) || matches!(control_id, ID_CAPTURE | ID_EXIT));
                     let color =
                         if sidebar { windows::Win32::Foundation::COLORREF(0x001d2120) } else { p.background_color };
                     let alpha = if p.glass.get() { p.tint } else { 255 };
@@ -2337,12 +2477,12 @@ fn draw_control(draw: &DRAWITEMSTRUCT, s: &Settings) {
         }
         let accent = s.palette.accent;
         let selected = draw.CtlID as i32 >= ID_NAV
-            && draw.CtlID as i32 <= ID_NAV + 3
-            && s.page.get().min(3) == (draw.CtlID as i32 - ID_NAV) as usize;
+            && draw.CtlID as i32 <= ID_NAV + 4
+            && s.page.get() == if draw.CtlID as i32 == ID_NAV + 4 { 5 } else { (draw.CtlID as i32 - ID_NAV) as usize };
         let primary = matches!(draw.CtlID as i32, ID_SAVE | ID_APPLY);
         let disabled = !IsWindowEnabled(draw.hwndItem).as_bool();
         let sidebar = s.palette.paper
-            && ((ID_NAV..=ID_NAV + 3).contains(&(draw.CtlID as i32))
+            && ((ID_NAV..=ID_NAV + 4).contains(&(draw.CtlID as i32))
                 || matches!(draw.CtlID as i32, ID_CAPTURE | ID_EXIT));
         let brush = CreateSolidBrush(if !disabled && primary {
             if draw.itemState.0 & ODS_SELECTED.0 != 0 {
@@ -2448,7 +2588,7 @@ fn draw_control(draw: &DRAWITEMSTRUCT, s: &Settings) {
             );
         } else {
             let mut r = rc;
-            r.left += if (ID_NAV..=ID_NAV + 3).contains(&(draw.CtlID as i32)) { 26 } else { 12 };
+            r.left += if (ID_NAV..=ID_NAV + 4).contains(&(draw.CtlID as i32)) { 26 } else { 12 };
             if selected {
                 let marker = CreateSolidBrush(accent);
                 let old_marker = SelectObject(hdc, marker.into());
@@ -2545,6 +2685,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if unsafe { IsIconic(hwnd).as_bool() } {
                 return LRESULT(0);
             }
+            STATE.with(|state| {
+                if let Some(s) = state.borrow().as_ref() {
+                    s.poll_library();
+                }
+            });
             let refresh = STATE.with(|state| {
                 let state = state.borrow();
                 let Some(s) = state.as_ref() else { return false };
@@ -2636,7 +2781,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                 }),
                 ID_RESET_APPEARANCE => {
-                    send(hwnd, ID_THEME, CB_SETCURSEL, 3, 0);
+                    send(hwnd, ID_THEME, CB_SETCURSEL, 2, 0);
                     set_text(item(hwnd, ID_ACCENT), "");
                     set_text(item(hwnd, ID_TINT), "37");
                     set_text(item(hwnd, ID_APPLIED), "Appearance reset in draft. Apply to save.");
@@ -2658,6 +2803,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                 }),
                 ID_OPEN => app::open_clips(),
+                ID_LIBRARY_FOLDER => app::open_clips(),
+                ID_LIBRARY_REFRESH => STATE.with(|state| {
+                    if let Some(s) = state.borrow().as_ref() {
+                        s.refresh_library();
+                    }
+                }),
+                ID_LIBRARY_PLAY | ID_LIBRARY if id == ID_LIBRARY_PLAY || code == LBN_DBLCLK => {
+                    let path = STATE.with(|state| {
+                        state.borrow().as_ref().and_then(|s| {
+                            let index = send(hwnd, ID_LIBRARY, LB_GETCURSEL, 0, 0);
+                            s.library.borrow().get(index as usize).map(|clip| clip.path.clone())
+                        })
+                    });
+                    if let Some(path) = path {
+                        app::open_library_clip(&path);
+                    }
+                }
                 ID_RESET => reset_form(hwnd),
                 ID_CHANGE_SAVE | ID_CHANGE_RECORD => {
                     let target = item(hwnd, if id == ID_CHANGE_SAVE { ID_HOTKEY } else { ID_RECORD_HOTKEY });
@@ -2720,9 +2882,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         s.update_dependent();
                     }
                 }),
-                ID_NAV..=153 => STATE.with(|s| {
+                ID_NAV..=154 => STATE.with(|s| {
                     if let Some(s) = s.borrow().as_ref() {
-                        s.show_page((id - ID_NAV) as usize);
+                        s.show_page(if id == ID_NAV + 4 { 5 } else { (id - ID_NAV) as usize });
                     }
                 }),
                 ID_CAPTURE => app::toggle_capture(),
