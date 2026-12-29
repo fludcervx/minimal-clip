@@ -77,11 +77,22 @@ const ID_PROFILE_USE: i32 = 201;
 const ID_PROFILE_REMOVE: i32 = 202;
 const ID_AUTO_PROFILE: i32 = 203;
 const ID_SOURCE_LOCK: i32 = 204;
-const ID_LIBRARY: i32 = 205;
 const ID_LIBRARY_REFRESH: i32 = 206;
 const ID_LIBRARY_PLAY: i32 = 207;
 const ID_LIBRARY_STATUS: i32 = 208;
 const ID_LIBRARY_FOLDER: i32 = 209;
+const ID_CARD: i32 = 220;
+const ID_LIBRARY_PREV: i32 = 226;
+const ID_LIBRARY_NEXT: i32 = 227;
+const ID_LIBRARY_PAGE: i32 = 228;
+const ID_APPEARANCE: i32 = 229;
+const ID_PALETTE: i32 = 230;
+const ID_MODE_CHOICE: i32 = 240;
+const ID_SCOPE_CHOICE: i32 = 250;
+const ID_HISTORY_SLIDER: i32 = 260;
+const ID_SAVE_SLIDER: i32 = 261;
+const ID_HISTORY_VALUE: i32 = 262;
+const ID_SAVE_VALUE: i32 = 263;
 const ID_TARGET_WINDOW: i32 = 138;
 const ID_TARGET_REFRESH: i32 = 139;
 const ID_TARGET_HINT: i32 = 140;
@@ -113,6 +124,8 @@ const ID_GUIDE_BACK: i32 = 197;
 const ID_GUIDE_TEXT: i32 = 198;
 const ID_NAV: i32 = 150;
 const PAGE_ALL: usize = 99;
+const PAGE_NEVER: usize = 98;
+const NAV_PAGES: [usize; 6] = [0, 1, 2, 3, 5, 6];
 
 /// Edit boxes, which get the field colours even when disabled.
 const FIELDS: [i32; 9] = [
@@ -141,7 +154,16 @@ const LENGTHS: [(u32, &str); 10] = [
 ];
 const RESOLUTIONS: [(u32, &str); 5] = [(0, "Native"), (1440, "1440p"), (1080, "1080p"), (900, "900p"), (720, "720p")];
 const FRAME_RATES: [u32; 8] = [30, 60, 90, 120, 144, 165, 240, 360];
-const THEMES: [&str; 5] = ["Follow Windows", "Violet glass", "Paper / Ink / Signal / Moss", "Ink", "Burnished Copper"];
+const THEMES: [&str; 8] = [
+    "Follow Windows",
+    "Violet Glass",
+    "Original Paper",
+    "Ink",
+    "Burnished Copper",
+    "Deep Ink",
+    "Paper After Dark",
+    "Oxblood / Deep Red",
+];
 
 #[cfg(test)]
 mod integration_tests {
@@ -158,6 +180,16 @@ mod integration_tests {
         }
         let dir = crate::test_support::TestDir::new();
         std::fs::write(dir.file("sample.mp4"), b"fixture").unwrap();
+        for i in 0..6 {
+            std::fs::write(dir.file(&format!("clip-{i}.mp4")), b"fixture").unwrap();
+        }
+        if let Ok(path) = std::env::var("MINIMAL_CLIP_TEST_FILE") {
+            std::fs::copy(&path, dir.file("sample.mp4")).unwrap();
+            for i in 0..6 {
+                std::fs::copy(&path, dir.file(&format!("clip-{i}.mp4"))).unwrap();
+            }
+        }
+        let original_sample = std::fs::read(dir.file("sample.mp4")).unwrap();
         let cfg = Config { save_folder: dir.0.to_string_lossy().into_owned(), theme: Theme::Ink, ..Config::default() };
         open(cfg.clone());
         let root = window().unwrap();
@@ -173,15 +205,28 @@ mod integration_tests {
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert_eq!(send(root, ID_LIBRARY, LB_GETCOUNT, 0, 0), 1);
-        assert!(unsafe { IsWindowVisible(item(root, ID_LIBRARY)) }.as_bool());
+        assert_eq!(STATE.with(|state| state.borrow().as_ref().unwrap().library.borrow().len()), 7);
+        assert!(unsafe { IsWindowVisible(item(root, ID_CARD)) }.as_bool());
+        assert!(window_text(item(root, ID_CARD)).ends_with(".mp4"));
         assert!(!unsafe { IsWindowVisible(item(root, ID_FOLDER)) }.as_bool());
         assert!(unsafe { IsWindowEnabled(item(root, ID_LIBRARY_PLAY)) }.as_bool());
         unsafe {
-            SendMessageW(root, WM_COMMAND, Some(WPARAM((ID_NAV + 3) as usize)), None);
+            SendMessageW(root, WM_COMMAND, Some(WPARAM(ID_LIBRARY_NEXT as usize)), None);
+        }
+        assert!(unsafe { IsWindowEnabled(item(root, ID_CARD)) }.as_bool());
+        assert!(!unsafe { IsWindowEnabled(item(root, ID_CARD + 1)) }.as_bool());
+        assert!(!unsafe { IsWindowEnabled(item(root, ID_LIBRARY_NEXT)) }.as_bool());
+        assert_eq!(STATE.with(|state| state.borrow().as_ref().unwrap().library_selected.get()), Some(6));
+        unsafe {
+            SendMessageW(root, WM_COMMAND, Some(WPARAM(ID_LIBRARY_PREV as usize)), None);
+        }
+        unsafe {
+            SendMessageW(root, WM_COMMAND, Some(WPARAM((ID_NAV + 5) as usize)), None);
         }
         for (i, theme) in Theme::SELECTABLE.iter().enumerate() {
-            send(root, ID_THEME, CB_SETCURSEL, i, 0);
+            unsafe {
+                SendMessageW(root, WM_COMMAND, Some(WPARAM((ID_PALETTE + i as i32) as usize)), None);
+            }
             STATE.with(|state| {
                 let form = state.borrow();
                 let form = form.as_ref().unwrap();
@@ -189,11 +234,57 @@ mod integration_tests {
                 assert_eq!(form.cfg, cfg);
             });
         }
-        assert!(!unsafe { IsWindowVisible(item(root, ID_LIBRARY)) }.as_bool());
+        assert!(!unsafe { IsWindowVisible(item(root, ID_CARD)) }.as_bool());
+        assert!(!unsafe { IsWindowVisible(item(root, ID_THEME)) }.as_bool());
+        assert!(unsafe { IsWindowVisible(item(root, ID_PALETTE)) }.as_bool());
+        for i in 0..3 {
+            unsafe {
+                SendMessageW(root, WM_COMMAND, Some(WPARAM((ID_MODE_CHOICE + i) as usize)), None);
+            }
+            assert_eq!(combo_index(root, ID_TARGET_MODE), i as usize);
+            assert!(checked(root, ID_SOURCE_LOCK));
+            unsafe {
+                SendMessageW(root, WM_COMMAND, Some(WPARAM((ID_SCOPE_CHOICE + i) as usize)), None);
+            }
+            assert_eq!(combo_index(root, ID_AUDIO_SCOPE), i as usize);
+        }
+        if std::env::var_os("MINIMAL_CLIP_TEST_FILE").is_some() {
+            STATE.with(|state| state.borrow().as_ref().unwrap().show_page(5));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let ready = STATE.with(|state| {
+                    let state = state.borrow();
+                    let form = state.as_ref().unwrap();
+                    form.poll_library();
+                    form.poll_thumbnails();
+                    form.library_thumbnails.borrow().iter().any(|t| t.is_some())
+                });
+                if ready {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "gallery must receive the real fixture thumbnail");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        if let Ok(seconds) = std::env::var("MINIMAL_CLIP_UI_PREVIEW_SECONDS") {
+            STATE.with(|state| state.borrow().as_ref().unwrap().show_page(5));
+            let deadline = std::time::Instant::now()
+                + std::time::Duration::from_secs(seconds.parse::<u64>().unwrap_or(30).min(180));
+            while std::time::Instant::now() < deadline && window().is_some() {
+                unsafe {
+                    let mut msg = MSG::default();
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(16));
+            }
+        }
         unsafe {
             DestroyWindow(root).unwrap();
         }
-        assert_eq!(std::fs::read(dir.file("sample.mp4")).unwrap(), b"fixture");
+        assert_eq!(std::fs::read(dir.file("sample.mp4")).unwrap(), original_sample);
     }
 
     #[test]
@@ -207,7 +298,7 @@ mod integration_tests {
             let _ = ReleaseDC(None, screen);
             let old = SelectObject(dc, bitmap.into());
             let rc = RECT { left: 0, top: 0, right: 320, bottom: 90 };
-            for theme in [Theme::Dark, Theme::Paper, Theme::Light, Theme::Ink, Theme::Copper] {
+            for theme in Theme::ALL {
                 for tint in [0, 28, 37, 100] {
                     let mut cfg = Config::default();
                     cfg.theme = theme;
@@ -695,6 +786,12 @@ struct Settings {
     last_target_refresh: Cell<i64>,
     library: RefCell<Vec<crate::library::Clip>>,
     library_pending: RefCell<Option<crate::library::Pending>>,
+    library_page: Cell<usize>,
+    library_selected: Cell<Option<usize>>,
+    library_thumbnails: RefCell<Vec<Option<crate::thumbnails::Thumbnail>>>,
+    thumbnail_batch: RefCell<Option<crate::thumbnails::Batch>>,
+    thumbnail_ready: Cell<u8>,
+    thumbnail_retry_at: Cell<i64>,
 }
 
 static STATE: UiCell<RefCell<Option<Settings>>> = UiCell::new(RefCell::new(None));
@@ -745,6 +842,22 @@ fn numeric_value(hwnd: HWND, id: i32) -> u32 {
     send(hwnd, id, CB_GETITEMDATA, combo_index(hwnd, id), 0).max(0) as u32
 }
 fn numeric_options(hwnd: HWND, id: i32, presets: &[u32], selected: u32, extras: &[u32]) {
+    if matches!(id, ID_LENGTH | ID_CLIP_LENGTH) {
+        let values = duration_choices(presets, selected, extras);
+        send(hwnd, id, CB_RESETCONTENT, 0, 0);
+        for (i, &value) in values.iter().enumerate() {
+            let label = LENGTHS
+                .iter()
+                .find(|item| item.0 == value)
+                .map(|item| item.1.to_string())
+                .unwrap_or_else(|| format!("{value} seconds"));
+            let text = wide(&label);
+            send(hwnd, id, CB_ADDSTRING, 0, text.as_ptr() as isize);
+            send(hwnd, id, CB_SETITEMDATA, i, value as isize);
+        }
+        send(hwnd, id, CB_SETCURSEL, values.iter().position(|&v| v == selected).unwrap_or(0), 0);
+        return;
+    }
     let mut values = presets.to_vec();
     for &value in extras.iter().chain(core::iter::once(&selected)) {
         if !values.contains(&value) {
@@ -757,6 +870,21 @@ fn numeric_options(hwnd: HWND, id: i32, presets: &[u32], selected: u32, extras: 
         send(hwnd, id, CB_SETITEMDATA, i, value as isize);
     }
     send(hwnd, id, CB_SETCURSEL, values.iter().position(|&v| v == selected).unwrap_or(0), 0);
+}
+
+fn duration_choices(presets: &[u32], selected: u32, extras: &[u32]) -> Vec<u32> {
+    let mut values = presets.to_vec();
+    values.extend_from_slice(extras);
+    values.push(selected);
+    values.sort_unstable();
+    values.dedup();
+    values
+}
+
+#[test]
+fn custom_durations_follow_slider_order() {
+    let choices = duration_choices(&[15, 30, 60, 90, 300], 5, &[777, 30, 5]);
+    assert_eq!(choices, vec![5, 15, 30, 60, 90, 300, 777]);
 }
 
 fn combo_index(hwnd: HWND, id: i32) -> usize {
@@ -885,6 +1013,12 @@ pub fn open(cfg: Config) {
             last_target_refresh: Cell::new(0),
             library: RefCell::new(Vec::new()),
             library_pending: RefCell::new(None),
+            library_page: Cell::new(0),
+            library_selected: Cell::new(None),
+            library_thumbnails: RefCell::new((0..6).map(|_| None).collect()),
+            thumbnail_batch: RefCell::new(None),
+            thumbnail_ready: Cell::new(0),
+            thumbnail_retry_at: Cell::new(0),
         };
         let (w, h) = state.build(dpi);
 
@@ -1015,6 +1149,36 @@ impl Settings {
             if unsafe { GetComboBoxInfo(ctl, &mut info) }.is_ok() {
                 p.apply_to_control(info.hwndList, w!("DarkMode_Explorer"));
             }
+            if matches!(id, ID_THEME | ID_TARGET_MODE | ID_AUDIO_SCOPE | ID_LENGTH | ID_CLIP_LENGTH) {
+                if let Some((_, page)) = self.controls.borrow_mut().iter_mut().find(|(hwnd, _)| *hwnd == ctl) {
+                    *page = PAGE_NEVER;
+                }
+            }
+            if matches!(id, ID_LENGTH | ID_CLIP_LENGTH) {
+                let slider = if id == ID_LENGTH { ID_HISTORY_SLIDER } else { ID_SAVE_SLIDER };
+                let value = if id == ID_LENGTH { ID_HISTORY_VALUE } else { ID_SAVE_VALUE };
+                self.create(w!("msctls_trackbar32"), "", tab, Default::default(), (x, y, ctl_w, s(24)), slider, font);
+                self.create(w!("STATIC"), "", 0, Default::default(), (x, y + s(24), ctl_w, s(20)), value, font);
+            }
+            if matches!(id, ID_TARGET_MODE | ID_AUDIO_SCOPE) {
+                let base = if id == ID_TARGET_MODE { ID_MODE_CHOICE } else { ID_SCOPE_CHOICE };
+                let names = if id == ID_TARGET_MODE {
+                    ["Screen", "Window", "Program"]
+                } else {
+                    ["This app", "All sound", "Apps only"]
+                };
+                for (i, name) in names.iter().enumerate() {
+                    self.create(
+                        w!("BUTTON"),
+                        name,
+                        BS_OWNERDRAW as u32 | tab,
+                        Default::default(),
+                        (x + s(i as i32 * 118), y, s(110), s(28)),
+                        base + i as i32,
+                        font,
+                    );
+                }
+            }
         };
         let hotkey = |id: i32, x: i32, y: i32, modifiers: u32, key: u32| {
             let ctl = self.create(w!("STATIC"), "", 0x280, Default::default(), (x, y, ctl_w, row_h), id, font);
@@ -1030,8 +1194,8 @@ impl Settings {
 
         self.page.set(PAGE_ALL);
         heading("Minimal Clip", s(20), s(24));
-        static_text(-1, "by Fludworks", (s(20), s(58), s(160), row_h));
-        for (i, title) in ["Dashboard", "Capture", "Audio", "Settings", "Library"].iter().enumerate() {
+        static_text(-1, &format!("by Fludworks · {}", crate::VERSION), (s(20), s(58), s(160), row_h));
+        for (i, title) in ["Dashboard", "Capture", "Audio", "Settings", "Library", "Appearance"].iter().enumerate() {
             button(ID_NAV + i as i32, title, BS_OWNERDRAW, (s(16), s(112 + i as i32 * 48), s(160), s(38)));
         }
         static_text(-1, "No overlay.\r\nClose returns to tray.", (s(20), s(566), s(155), s(50)));
@@ -1256,10 +1420,21 @@ impl Settings {
         edit(ID_FOLDER, &cfg.save_folder, ES_AUTOHSCROLL as u32, (cx, y, ctl_w - s(84), row_h));
         button(ID_BROWSE, "Browse...", BS_PUSHBUTTON, (cx + ctl_w - s(76), y, s(76), row_h));
         y += row;
-        label("Appearance", x, y);
+        self.page.set(6);
+        heading("Appearance", x, s(24));
+        static_text(-1, "Choose a palette · Apply saves your choice", (x, s(112), s(550), row_h));
+        for (i, name) in THEMES.iter().enumerate() {
+            button(
+                ID_PALETTE + i as i32,
+                name,
+                BS_OWNERDRAW,
+                (x + s((i % 2) as i32 * 280), s(158 + (i / 2) as i32 * 58), s(265), s(46)),
+            );
+        }
         let themes: Vec<String> = THEMES.iter().map(|t| t.to_string()).collect();
         combo(ID_THEME, cx, y, &themes, Theme::SELECTABLE.iter().position(|&t| t == cfg.theme).unwrap_or(0));
-        y += row;
+        let settings_y = y;
+        y = s(420);
         label("Accent / tint (%)", x, y);
         edit(ID_ACCENT, &cfg.accent, ES_AUTOHSCROLL as u32, (cx, y, s(125), row_h));
         let hint = wide("#RRGGBB");
@@ -1272,6 +1447,14 @@ impl Settings {
             );
         }
         edit(ID_TINT, &cfg.glass_tint.to_string(), ES_NUMBER as u32, (cx + s(140), y, s(50), row_h));
+        static_text(
+            -1,
+            "Lower tint means more transparency. Custom accent overrides the preset.",
+            (x, s(464), s(550), s(50)),
+        );
+        self.page.set(3);
+        y = settings_y;
+        button(ID_APPEARANCE, "Appearance and colors...", BS_PUSHBUTTON, (x, y, s(550), row_h));
         y += row;
         checkbox(ID_AUTOSTART, "Start with Windows", x, y, s(500), cfg.start_with_windows);
         y += row;
@@ -1299,16 +1482,17 @@ impl Settings {
         self.page.set(5);
         heading("Clip library", x, s(24));
         static_text(-1, "Local MP4s · newest first · no uploads", (x, s(120), s(550), row_h));
-        let list = self.create(
-            w!("LISTBOX"),
-            "",
-            LBS_NOTIFY as u32 | WS_VSCROLL.0 | WS_TABSTOP.0 | LBS_NOINTEGRALHEIGHT as u32,
-            Default::default(),
-            (x, s(166), s(550), s(350)),
-            ID_LIBRARY,
-            font,
-        );
-        p.apply_to_control(list, w!("DarkMode_Explorer"));
+        for i in 0..6 {
+            button(
+                ID_CARD + i,
+                "No clip",
+                BS_OWNERDRAW | BS_NOTIFY,
+                (x + s(i % 3 * 187), s(164 + i / 3 * 164), s(174), s(152)),
+            );
+        }
+        button(ID_LIBRARY_PREV, "Previous", BS_PUSHBUTTON, (x, s(500), s(110), s(28)));
+        static_text(ID_LIBRARY_PAGE, "", (x + s(126), s(502), s(290), row_h));
+        button(ID_LIBRARY_NEXT, "Next", BS_PUSHBUTTON, (s(675), s(500), s(105), s(28)));
         static_text(ID_LIBRARY_STATUS, "Open Library to load clips.", (x, s(530), s(550), s(70)));
         button(ID_LIBRARY_PLAY, "Play selected", BS_PUSHBUTTON, (x, s(610), s(170), s(36)));
         button(ID_LIBRARY_REFRESH, "Refresh", BS_PUSHBUTTON, (s(415), s(610), s(120), s(36)));
@@ -1319,6 +1503,10 @@ impl Settings {
         let durations: Vec<u32> = LENGTHS.iter().map(|l| l.0).collect();
         for (id, selected) in [(ID_LENGTH, cfg.replay_seconds), (ID_CLIP_LENGTH, cfg.clip_seconds)] {
             numeric_options(self.hwnd, id, &durations, selected, &[cfg.replay_seconds, cfg.clip_seconds]);
+            let slider = if id == ID_LENGTH { ID_HISTORY_SLIDER } else { ID_SAVE_SLIDER };
+            let count = send(self.hwnd, id, CB_GETCOUNT, 0, 0).max(1) as usize;
+            send(self.hwnd, slider, TBM_SETRANGE, 1, ((count - 1) << 16) as isize);
+            send(self.hwnd, slider, TBM_SETPOS, 1, combo_index(self.hwnd, id) as isize);
         }
         numeric_options(self.hwnd, ID_FPS, &FRAME_RATES, cfg.fps, &[]);
         let resolutions: Vec<u32> = RESOLUTIONS.iter().map(|r| r.0).collect();
@@ -1336,12 +1524,19 @@ impl Settings {
         self.page.set(page);
         for &(hwnd, group) in self.controls.borrow().iter() {
             unsafe {
-                let _ = ShowWindow(hwnd, if group == PAGE_ALL || group == page { SW_SHOW } else { SW_HIDE });
+                let id = GetDlgCtrlID(hwnd);
+                let has_card = if (ID_CARD..ID_CARD + 6).contains(&id) {
+                    self.library_page.get() * 6 + ((id - ID_CARD) as usize) < self.library.borrow().len()
+                } else {
+                    true
+                };
+                let _ =
+                    ShowWindow(hwnd, if (group == PAGE_ALL || group == page) && has_card { SW_SHOW } else { SW_HIDE });
             }
         }
         self.update_dependent();
         unsafe {
-            for i in 0..5 {
+            for i in 0..6 {
                 let _ = InvalidateRect(Some(item(self.hwnd, ID_NAV + i)), None, false);
             }
             let focus = GetFocus();
@@ -1352,7 +1547,10 @@ impl Settings {
         }
         if page == 5 {
             self.refresh_library();
+        } else {
+            self.thumbnail_batch.borrow_mut().take();
         }
+        self.sync_choices();
     }
 
     fn refresh_library(&self) {
@@ -1379,25 +1577,21 @@ impl Settings {
         let result = self.library_pending.borrow().as_ref().and_then(|pending| pending.lock().take());
         let Some(result) = result else { return };
         self.library_pending.borrow_mut().take();
-        send(self.hwnd, ID_LIBRARY, LB_RESETCONTENT, 0, 0);
         self.library.borrow_mut().clear();
         let status = match result {
             Ok(listing) => {
-                for clip in &listing.clips {
-                    let label = wide(&format!("{}  ·  {} MB", clip.name, clip.bytes / 1_000_000));
-                    send(self.hwnd, ID_LIBRARY, LB_ADDSTRING, 0, label.as_ptr() as isize);
-                }
                 let status = if listing.clips.is_empty() {
                     "No MP4 clips yet. Save a moment, then Refresh.".into()
                 } else if listing.limited {
                     "Showing up to 100 clips from a bounded scan. Open folder for all files.".into()
                 } else {
-                    format!("{} clips · Select and Play, or double-click. Refresh after saving.", listing.clips.len())
+                    format!(
+                        "{} {} · Select a card and Play, or double-click. Refresh after saving.",
+                        listing.clips.len(),
+                        if listing.clips.len() == 1 { "clip" } else { "clips" }
+                    )
                 };
                 *self.library.borrow_mut() = listing.clips;
-                if !self.library.borrow().is_empty() {
-                    send(self.hwnd, ID_LIBRARY, LB_SETCURSEL, 0, 0);
-                }
                 status
             }
             Err(message) => message,
@@ -1406,6 +1600,89 @@ impl Settings {
         unsafe {
             let _ = EnableWindow(item(self.hwnd, ID_LIBRARY_REFRESH), true);
             let _ = EnableWindow(item(self.hwnd, ID_LIBRARY_PLAY), !self.library.borrow().is_empty());
+        }
+        self.library_page.set(0);
+        self.library_selected.set(if self.library.borrow().is_empty() { None } else { Some(0) });
+        self.populate_gallery();
+    }
+
+    fn sync_choices(&self) {
+        for (base, count, combo_id) in [
+            (ID_PALETTE, THEMES.len(), ID_THEME),
+            (ID_MODE_CHOICE, 3, ID_TARGET_MODE),
+            (ID_SCOPE_CHOICE, 3, ID_AUDIO_SCOPE),
+        ] {
+            for i in 0..count {
+                unsafe {
+                    let _ = InvalidateRect(Some(item(self.hwnd, base + i as i32)), None, false);
+                }
+            }
+            let _ = combo_id;
+        }
+    }
+    fn populate_gallery(&self) {
+        self.thumbnail_batch.borrow_mut().take();
+        self.thumbnail_ready.set(0);
+        *self.library_thumbnails.borrow_mut() = (0..6).map(|_| None).collect();
+        let clips = self.library.borrow();
+        let page_count = clips.len().div_ceil(6).max(1);
+        self.library_page.set(self.library_page.get().min(page_count - 1));
+        let offset = self.library_page.get() * 6;
+        self.library_selected.set(if offset < clips.len() { Some(offset) } else { None });
+        for i in 0..6 {
+            let clip = clips.get(offset + i);
+            set_text(item(self.hwnd, ID_CARD + i as i32), clip.map_or("No clip", |c| c.name.as_str()));
+            unsafe {
+                let _ = EnableWindow(item(self.hwnd, ID_CARD + i as i32), clip.is_some());
+                let _ = ShowWindow(
+                    item(self.hwnd, ID_CARD + i as i32),
+                    if clip.is_some() && self.page.get() == 5 { SW_SHOW } else { SW_HIDE },
+                );
+                let _ = InvalidateRect(Some(item(self.hwnd, ID_CARD + i as i32)), None, false);
+            }
+        }
+        set_text(item(self.hwnd, ID_LIBRARY_PAGE), &format!("Page {} / {}", self.library_page.get() + 1, page_count));
+        unsafe {
+            let _ = EnableWindow(item(self.hwnd, ID_LIBRARY_PREV), offset > 0);
+            let _ = EnableWindow(item(self.hwnd, ID_LIBRARY_NEXT), self.library_page.get() + 1 < page_count);
+        }
+        let paths: Vec<String> = clips.iter().skip(offset).take(6).map(|c| c.path.clone()).collect();
+        if self.page.get() == 5 && !paths.is_empty() {
+            *self.thumbnail_batch.borrow_mut() = crate::thumbnails::Batch::start(paths).ok();
+            self.thumbnail_retry_at.set(crate::clock::now() + crate::clock::SECOND);
+        }
+        // Hiding a clipped child does not erase the old rounded corner pixels
+        // from an acrylic parent. Recompose the parent after page/scan changes.
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, true);
+        }
+    }
+    fn poll_thumbnails(&self) {
+        if self.page.get() == 5
+            && self.library_pending.borrow().is_none()
+            && self.thumbnail_batch.borrow().is_none()
+            && crate::clock::now() >= self.thumbnail_retry_at.get()
+            && !self.library.borrow().is_empty()
+        {
+            let paths = self
+                .library
+                .borrow()
+                .iter()
+                .skip(self.library_page.get() * 6)
+                .take(6)
+                .map(|c| c.path.clone())
+                .collect();
+            *self.thumbnail_batch.borrow_mut() = crate::thumbnails::Batch::start(paths).ok();
+            self.thumbnail_retry_at.set(crate::clock::now() + crate::clock::SECOND);
+        }
+        let results =
+            self.thumbnail_batch.borrow().as_ref().map(|b| core::mem::take(&mut *b.results.lock())).unwrap_or_default();
+        for (index, image) in results {
+            self.library_thumbnails.borrow_mut()[index] = image;
+            self.thumbnail_ready.set(self.thumbnail_ready.get() | (1 << index));
+            unsafe {
+                let _ = InvalidateRect(Some(item(self.hwnd, ID_CARD + index as i32)), None, false);
+            }
         }
     }
 
@@ -1547,6 +1824,21 @@ impl Settings {
             }
         }
         let cfg = self.read();
+        for (combo, slider, label) in
+            [(ID_LENGTH, ID_HISTORY_SLIDER, ID_HISTORY_VALUE), (ID_CLIP_LENGTH, ID_SAVE_SLIDER, ID_SAVE_VALUE)]
+        {
+            if combo == ID_CLIP_LENGTH {
+                let count = send(h, combo, CB_GETCOUNT, 0, 0).max(0) as usize;
+                let last = (0..count)
+                    .filter(|&i| send(h, combo, CB_GETITEMDATA, i, 0) <= history as isize)
+                    .last()
+                    .unwrap_or(0);
+                send(h, slider, TBM_SETRANGE, 1, (last << 16) as isize);
+            }
+            send(h, slider, TBM_SETPOS, 1, combo_index(h, combo) as isize);
+            let seconds = numeric_value(h, combo);
+            set_text(item(h, label), &format!("{}:{:02}", seconds / 60, seconds % 60));
+        }
         set_text(item(h, ID_MEMORY), &format!("uses ~{} MB of RAM", cfg.estimated_memory_mb()));
         let policy = cfg.audio_config();
         let apps = audio::app_capture_supported() && (!policy.system || cfg.separate_audio_tracks);
@@ -1628,7 +1920,8 @@ fn round_input(hwnd: HWND, dpi: u32) {
         let mut class = [0u16; 16];
         let count = GetClassNameW(hwnd, &mut class).max(0) as usize;
         let button = String::from_utf16_lossy(&class[..count]).eq_ignore_ascii_case("button");
-        let diameter = if button { rc.bottom } else { (18 * dpi / 96) as i32 };
+        let gallery = (ID_CARD..ID_CARD + 6).contains(&GetDlgCtrlID(hwnd));
+        let diameter = if button && !gallery { rc.bottom } else { (18 * dpi / 96) as i32 };
         let region = CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, diameter, diameter);
         if SetWindowRgn(hwnd, Some(region), true) == 0 {
             let _ = DeleteObject(region.into());
@@ -1719,12 +2012,13 @@ unsafe extern "system" fn rounded_input_proc(
                     let mut class = [0u16; 16];
                     let count = GetClassNameW(hwnd, &mut class).max(0) as usize;
                     let button = String::from_utf16_lossy(&class[..count]).eq_ignore_ascii_case("button");
-                    let radius = if button { rc.bottom / 2 } else { (9 * s.dpi / 96) as i32 }
+                    let gallery = (ID_CARD..ID_CARD + 6).contains(&GetDlgCtrlID(hwnd));
+                    let radius = if button && !gallery { rc.bottom / 2 } else { (9 * s.dpi / 96) as i32 }
                         .min(rc.right / 2)
                         .min(rc.bottom / 2);
                     let control_id = GetDlgCtrlID(hwnd);
                     let sidebar = p.paper
-                        && ((ID_NAV..=ID_NAV + 4).contains(&control_id) || matches!(control_id, ID_CAPTURE | ID_EXIT));
+                        && ((ID_NAV..=ID_NAV + 5).contains(&control_id) || matches!(control_id, ID_CAPTURE | ID_EXIT));
                     let color =
                         if sidebar { windows::Win32::Foundation::COLORREF(0x001d2120) } else { p.background_color };
                     let alpha = if p.glass.get() { p.tint } else { 255 };
@@ -2452,6 +2746,118 @@ fn text_at(hdc: HDC, text: &str, mut rect: RECT, color: windows::Win32::Foundati
     }
 }
 
+fn play_library_selection(hwnd: HWND) {
+    let path = STATE.with(|state| {
+        state.borrow().as_ref().and_then(|s| {
+            s.library_selected.get().and_then(|index| s.library.borrow().get(index).map(|c| c.path.clone()))
+        })
+    });
+    if let Some(path) = path {
+        if let Err(error) = app::open_library_clip(&path) {
+            set_text(item(hwnd, ID_LIBRARY_STATUS), &format!("Cannot open clip: {error}"));
+        }
+    }
+}
+
+fn draw_gallery_card(draw: &DRAWITEMSTRUCT, s: &Settings) {
+    unsafe {
+        let mut dc = draw.hDC;
+        let rc = draw.rcItem;
+        let buffer = BeginBufferedPaint(draw.hDC, &rc, BPBF_TOPDOWNDIB, None, &mut dc);
+        if buffer == 0 {
+            dc = draw.hDC;
+        }
+        FillRect(dc, &rc, s.palette.field);
+        let index = (draw.CtlID as i32 - ID_CARD) as usize;
+        let offset = s.library_page.get() * 6 + index;
+        let clips = s.library.borrow();
+        let clip = clips.get(offset);
+        let px = |v: i32| v * s.dpi as i32 / 96;
+        let preview =
+            RECT { left: rc.left + px(6), top: rc.top + px(6), right: rc.right - px(6), bottom: rc.top + px(103) };
+        let images = s.library_thumbnails.borrow();
+        if let Some(image) = images.get(index).and_then(|t| t.as_ref()) {
+            let available_w = preview.right - preview.left;
+            let available_h = preview.bottom - preview.top;
+            let scale = (available_w as f64 / image.width as f64).min(available_h as f64 / image.height as f64);
+            let w = (image.width as f64 * scale) as i32;
+            let h = (image.height as f64 * scale) as i32;
+            let memory = CreateCompatibleDC(Some(dc));
+            let old = SelectObject(memory, image.bitmap.into());
+            let _ = SetStretchBltMode(dc, HALFTONE);
+            let _ = StretchBlt(
+                dc,
+                preview.left + (available_w - w) / 2,
+                preview.top + (available_h - h) / 2,
+                w,
+                h,
+                Some(memory),
+                0,
+                0,
+                image.width,
+                image.height,
+                SRCCOPY,
+            );
+            SelectObject(memory, old);
+            let _ = DeleteDC(memory);
+        } else {
+            let label = if clip.is_none() {
+                "No clip"
+            } else if s.thumbnail_ready.get() & (1 << index) == 0 {
+                if s.thumbnail_batch.borrow().is_none() { "Preview queued..." } else { "Loading preview..." }
+            } else {
+                "Preview unavailable"
+            };
+            text_at(dc, label, preview, s.palette.dim_text);
+        }
+        let old = SelectObject(dc, s.font.into());
+        text_at(
+            dc,
+            clip.map_or("", |c| c.name.as_str()),
+            RECT { left: rc.left + px(8), top: rc.top + px(105), right: rc.right - px(8), bottom: rc.top + px(128) },
+            s.palette.text,
+        );
+        if let Some(clip) = clip {
+            text_at(
+                dc,
+                &if clip.bytes < 1_000_000 {
+                    format!("{} KB · MP4", clip.bytes.div_ceil(1000))
+                } else {
+                    format!("{} MB · MP4", clip.bytes / 1_000_000)
+                },
+                RECT {
+                    left: rc.left + px(8),
+                    top: rc.top + px(127),
+                    right: rc.right - px(8),
+                    bottom: rc.bottom - px(4),
+                },
+                s.palette.dim_text,
+            );
+        }
+        if s.library_selected.get() == Some(offset)
+            || (GetFocus() == draw.hwndItem && keyboard_focus_visible(draw.hwndItem))
+        {
+            let brush = CreateSolidBrush(s.palette.accent);
+            FillRect(
+                dc,
+                &RECT {
+                    left: rc.left + px(8),
+                    top: rc.bottom - px(3),
+                    right: rc.right - px(8),
+                    bottom: rc.bottom - px(1),
+                },
+                brush,
+            );
+            let _ = DeleteObject(brush.into());
+        }
+        SelectObject(dc, old);
+        if buffer != 0 {
+            let _ = BufferedPaintSetAlpha(buffer, None, 255);
+            let _ = EndBufferedPaint(buffer, true);
+        }
+    }
+}
+
 fn peak_segments(peak: f32) -> i32 {
     const LEVELS: [f32; 24] = [
         0.001, 0.00133, 0.00178, 0.00237, 0.00316, 0.00422, 0.00562, 0.0075, 0.01, 0.0133, 0.0178, 0.0237, 0.0316,
@@ -2461,6 +2867,10 @@ fn peak_segments(peak: f32) -> i32 {
 }
 
 fn draw_control(draw: &DRAWITEMSTRUCT, s: &Settings) {
+    if (ID_CARD..ID_CARD + 6).contains(&(draw.CtlID as i32)) {
+        draw_gallery_card(draw, s);
+        return;
+    }
     unsafe {
         let rc = draw.rcItem;
         let live = draw.CtlID as i32 == ID_LIVE;
@@ -2476,13 +2886,22 @@ fn draw_control(draw: &DRAWITEMSTRUCT, s: &Settings) {
             hdc = draw.hDC;
         }
         let accent = s.palette.accent;
-        let selected = draw.CtlID as i32 >= ID_NAV
-            && draw.CtlID as i32 <= ID_NAV + 4
-            && s.page.get() == if draw.CtlID as i32 == ID_NAV + 4 { 5 } else { (draw.CtlID as i32 - ID_NAV) as usize };
+        let id = draw.CtlID as i32;
+        let selected = if (ID_NAV..ID_NAV + 6).contains(&id) {
+            s.page.get() == NAV_PAGES[(id - ID_NAV) as usize]
+        } else if (ID_PALETTE..ID_PALETTE + THEMES.len() as i32).contains(&id) {
+            combo_index(s.hwnd, ID_THEME) == (id - ID_PALETTE) as usize
+        } else if (ID_MODE_CHOICE..ID_MODE_CHOICE + 3).contains(&id) {
+            combo_index(s.hwnd, ID_TARGET_MODE) == (id - ID_MODE_CHOICE) as usize
+        } else if (ID_SCOPE_CHOICE..ID_SCOPE_CHOICE + 3).contains(&id) {
+            combo_index(s.hwnd, ID_AUDIO_SCOPE) == (id - ID_SCOPE_CHOICE) as usize
+        } else {
+            false
+        };
         let primary = matches!(draw.CtlID as i32, ID_SAVE | ID_APPLY);
         let disabled = !IsWindowEnabled(draw.hwndItem).as_bool();
         let sidebar = s.palette.paper
-            && ((ID_NAV..=ID_NAV + 4).contains(&(draw.CtlID as i32))
+            && ((ID_NAV..=ID_NAV + 5).contains(&(draw.CtlID as i32))
                 || matches!(draw.CtlID as i32, ID_CAPTURE | ID_EXIT));
         let brush = CreateSolidBrush(if !disabled && primary {
             if draw.itemState.0 & ODS_SELECTED.0 != 0 {
@@ -2588,7 +3007,7 @@ fn draw_control(draw: &DRAWITEMSTRUCT, s: &Settings) {
             );
         } else {
             let mut r = rc;
-            r.left += if (ID_NAV..=ID_NAV + 4).contains(&(draw.CtlID as i32)) { 26 } else { 12 };
+            r.left += if selected || (ID_NAV..=ID_NAV + 5).contains(&(draw.CtlID as i32)) { 26 } else { 12 };
             if selected {
                 let marker = CreateSolidBrush(accent);
                 let old_marker = SelectObject(hdc, marker.into());
@@ -2657,6 +3076,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_HSCROLL => {
             STATE.with(|state| {
                 if let Some(s) = state.borrow().as_ref() {
+                    for (slider, combo) in [(ID_HISTORY_SLIDER, ID_LENGTH), (ID_SAVE_SLIDER, ID_CLIP_LENGTH)] {
+                        if HWND(lparam.0 as _) == item(hwnd, slider) {
+                            let position = send(hwnd, slider, TBM_GETPOS, 0, 0).max(0) as usize;
+                            send(hwnd, combo, CB_SETCURSEL, position, 0);
+                        }
+                    }
                     if HWND(lparam.0 as _) == item(hwnd, ID_APP_VOLUME) {
                         let i = send(hwnd, ID_APP_TRACKS, LB_GETCURSEL, 0, 0);
                         if let Ok(i) = usize::try_from(i) {
@@ -2688,6 +3113,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             STATE.with(|state| {
                 if let Some(s) = state.borrow().as_ref() {
                     s.poll_library();
+                    s.poll_thumbnails();
                 }
             });
             let refresh = STATE.with(|state| {
@@ -2809,17 +3235,66 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         s.refresh_library();
                     }
                 }),
-                ID_LIBRARY_PLAY | ID_LIBRARY if id == ID_LIBRARY_PLAY || code == LBN_DBLCLK => {
-                    let path = STATE.with(|state| {
-                        state.borrow().as_ref().and_then(|s| {
-                            let index = send(hwnd, ID_LIBRARY, LB_GETCURSEL, 0, 0);
-                            s.library.borrow().get(index as usize).map(|clip| clip.path.clone())
-                        })
+                ID_LIBRARY_PREV | ID_LIBRARY_NEXT => STATE.with(|state| {
+                    if let Some(s) = state.borrow().as_ref() {
+                        s.library_page.set(if id == ID_LIBRARY_PREV {
+                            s.library_page.get().saturating_sub(1)
+                        } else {
+                            s.library_page.get() + 1
+                        });
+                        s.populate_gallery();
+                    }
+                }),
+                ID_CARD..=225 => {
+                    STATE.with(|state| {
+                        if let Some(s) = state.borrow().as_ref() {
+                            let index = s.library_page.get() * 6 + (id - ID_CARD) as usize;
+                            if index < s.library.borrow().len() {
+                                s.library_selected.set(Some(index));
+                                for i in 0..6 {
+                                    unsafe {
+                                        let _ = InvalidateRect(Some(item(hwnd, ID_CARD + i)), None, false);
+                                    }
+                                }
+                            }
+                        }
                     });
-                    if let Some(path) = path {
-                        app::open_library_clip(&path);
+                    if code == BN_DBLCLK {
+                        play_library_selection(hwnd);
                     }
                 }
+                ID_LIBRARY_PLAY => {
+                    play_library_selection(hwnd);
+                }
+                ID_APPEARANCE => STATE.with(|state| {
+                    if let Some(s) = state.borrow().as_ref() {
+                        s.show_page(6);
+                    }
+                }),
+                ID_PALETTE..=237 => STATE.with(|state| {
+                    if let Some(s) = state.borrow().as_ref() {
+                        send(hwnd, ID_THEME, CB_SETCURSEL, (id - ID_PALETTE) as usize, 0);
+                        s.sync_choices();
+                        set_text(item(hwnd, ID_APPLIED), "Palette chosen in draft. Apply changes to save.");
+                    }
+                }),
+                ID_MODE_CHOICE..=242 => STATE.with(|state| {
+                    if let Some(s) = state.borrow().as_ref() {
+                        send(hwnd, ID_SOURCE_LOCK, BM_SETCHECK, 1, 0);
+                        send(hwnd, ID_TARGET_MODE, CB_SETCURSEL, (id - ID_MODE_CHOICE) as usize, 0);
+                        let cfg = s.read();
+                        s.populate_targets(&cfg);
+                        s.update_dependent();
+                        s.sync_choices();
+                    }
+                }),
+                ID_SCOPE_CHOICE..=252 => STATE.with(|state| {
+                    if let Some(s) = state.borrow().as_ref() {
+                        send(hwnd, ID_AUDIO_SCOPE, CB_SETCURSEL, (id - ID_SCOPE_CHOICE) as usize, 0);
+                        s.update_dependent();
+                        s.sync_choices();
+                    }
+                }),
                 ID_RESET => reset_form(hwnd),
                 ID_CHANGE_SAVE | ID_CHANGE_RECORD => {
                     let target = item(hwnd, if id == ID_CHANGE_SAVE { ID_HOTKEY } else { ID_RECORD_HOTKEY });
@@ -2882,9 +3357,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         s.update_dependent();
                     }
                 }),
-                ID_NAV..=154 => STATE.with(|s| {
+                ID_NAV..=155 => STATE.with(|s| {
                     if let Some(s) = s.borrow().as_ref() {
-                        s.show_page(if id == ID_NAV + 4 { 5 } else { (id - ID_NAV) as usize });
+                        s.show_page(NAV_PAGES[(id - ID_NAV) as usize]);
                     }
                 }),
                 ID_CAPTURE => app::toggle_capture(),

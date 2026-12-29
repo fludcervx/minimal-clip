@@ -12,12 +12,34 @@ pub enum Theme {
     Paper,
     Ink,
     Copper,
+    DeepInk,
+    PaperDark,
+    Oxblood,
 }
 
 impl Theme {
-    pub const ALL: [Theme; 6] = [Theme::System, Theme::Light, Theme::Dark, Theme::Paper, Theme::Ink, Theme::Copper];
+    pub const ALL: [Theme; 9] = [
+        Theme::System,
+        Theme::Light,
+        Theme::Dark,
+        Theme::Paper,
+        Theme::Ink,
+        Theme::Copper,
+        Theme::DeepInk,
+        Theme::PaperDark,
+        Theme::Oxblood,
+    ];
     // Legacy "light" configs remain readable; new selections use Windows appearance.
-    pub const SELECTABLE: [Theme; 5] = [Theme::System, Theme::Dark, Theme::Paper, Theme::Ink, Theme::Copper];
+    pub const SELECTABLE: [Theme; 8] = [
+        Theme::System,
+        Theme::Dark,
+        Theme::Paper,
+        Theme::Ink,
+        Theme::Copper,
+        Theme::DeepInk,
+        Theme::PaperDark,
+        Theme::Oxblood,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -27,6 +49,9 @@ impl Theme {
             Theme::Paper => "paper",
             Theme::Ink => "ink",
             Theme::Copper => "copper",
+            Theme::DeepInk => "deep-ink",
+            Theme::PaperDark => "paper-dark",
+            Theme::Oxblood => "oxblood",
         }
     }
 }

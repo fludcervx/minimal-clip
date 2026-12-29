@@ -1,6 +1,6 @@
 # Fludworks palette reference
 
-Saved design reference for Fludworks products. Palette names describe design directions; the implementation status below is specific to Minimal Clip 0.5.1. Reuse these colors with the product's own accessibility and platform checks.
+Saved design reference for Fludworks products. Palette names describe design directions; the implementation status below is specific to Minimal Clip 0.5.2. Reuse these colors with the product's own accessibility and platform checks.
 
 ## Signature colors
 
@@ -18,9 +18,9 @@ Saved design reference for Fludworks products. Palette names describe design dir
 | Original Paper / Ink / Signal / Moss | `#F0EDE4` | `#E4E0D5` | `#20211D` | `#E17642` | Available |
 | Ink / Charcoal Glass | `#20211D` | `#2D2E28` | `#F0EDE4` | `#E17642` | Available |
 | Burnished Copper / Warm Smoked Glass | `#251A15` | `#2A1C16` | `#F0E7DB` | `#C98A60` | Available |
-| Deep Ink / Near-black Glass | `#10120F` | Not finalized | `#F0EDE4` | `#E17642` | Retained concept |
-| Paper After Dark / Warm Olive Charcoal | `#2D2D25` | Not finalized | `#F0EDE4` | `#E17642` | Retained concept |
-| Oxblood / Deep Red Glass | `#260E14` | `#290F16` | `#F3E9E3` | `#CE615B` | Retained concept |
+| Deep Ink / Near-black Glass | `#10120F` | `#1A1C17` | `#F0EDE4` | `#E17642` | Available |
+| Paper After Dark / Warm Olive Charcoal | `#2D2D25` | `#37372E` | `#F0EDE4` | `#E17642` | Available |
+| Oxblood / Deep Red Glass | `#260E14` | `#290F16` | `#F3E9E3` | `#CE615B` | Available |
 | Fludworks Kiln — light and dark | Not finalized | Not finalized | Not finalized | Copper family | Retained family name; tokens still to choose |
 
 Keep light and dark counterparts in the design collection. A light counterpart is not automatically a shipped app mode, and unfinished tokens should not be treated as final. Oxblood / Deep Red Glass and Burnished Copper / Warm Smoked Glass are paired names, not duplicate presets. “Warm smolt glass” refers to the Warm Smoked Glass direction unless renamed later.
@@ -64,4 +64,4 @@ Secondary text: original Paper uses `#595B50`; Ink and Burnished Copper use `#C4
 
 Keep important text readable over both bright and dark content. Tint alone cannot guarantee contrast over a changing game. Pair live, stopped, waiting and error colors with words or icons. Preserve visible keyboard focus even when mouse interaction stays seamless. Keep background observation lightweight, and never use fake health values to imply the recorder is working.
 
-Minimal Clip offers Follow Windows, Violet Glass, Original Paper, Ink and Burnished Copper. Older explicit Light settings remain readable; applying the current Follow Windows choice migrates that preference to Windows-following appearance. Appearance changes remain drafts until Apply. Fludworks branding should be small and intentional, such as “by Fludworks” in the sidebar.
+Minimal Clip offers Follow Windows, Violet Glass, Original Paper, Ink, Burnished Copper, Deep Ink, Paper After Dark and Oxblood. Older explicit Light settings remain readable; applying the current Follow Windows choice migrates that preference to Windows-following appearance. Appearance changes remain drafts until Apply. Fludworks branding should be small and intentional, such as “by Fludworks” in the sidebar.

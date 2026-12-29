@@ -168,11 +168,15 @@ fn open_clips_with(open: impl FnOnce(&str, Option<&String>)) {
         open(&folder, clip.as_ref());
     }
 }
-pub fn open_library_clip(path: &str) {
+pub fn open_library_clip(path: &str) -> rt::Result<()> {
     let file = wide(path);
     unsafe {
-        ShellExecuteW(None, w!("open"), PCWSTR(file.as_ptr()), None, None, SW_SHOWNORMAL);
+        let result = ShellExecuteW(None, w!("open"), PCWSTR(file.as_ptr()), None, None, SW_SHOWNORMAL);
+        if result.0 as isize <= 32 {
+            return Err(rt::error("Windows could not start the default player. Check the file and MP4 association."));
+        }
     }
+    Ok(())
 }
 pub fn open_latest() {
     let last = with_app(|a| a.last_clip.clone()).flatten();

@@ -59,7 +59,7 @@ fn covered_window_keeps_motion_while_saving_and_recording() {
     let title = format!("Minimal Clip motion test {}", std::process::id());
     let hwnd = unsafe {
         CreateWindowExW(
-            Default::default(),
+            WS_EX_NOACTIVATE,
             w!("MinimalClipMotionFixture"),
             PCWSTR(crate::util::wide(&title).as_ptr()),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
@@ -101,7 +101,7 @@ fn covered_window_keeps_motion_while_saving_and_recording() {
     let mut recording = crate::record::Recording::try_start(ring.clone(), record_path.clone(), |_| {}).unwrap();
     let cover = unsafe {
         CreateWindowExW(
-            Default::default(),
+            WS_EX_NOACTIVATE,
             w!("STATIC"),
             w!("Disposable cover — source must keep animating"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
@@ -118,16 +118,12 @@ fn covered_window_keeps_motion_while_saving_and_recording() {
     };
     fixture.0.push(cover);
     unsafe {
-        let _ = SetWindowPos(cover, Some(HWND_TOP), 70, 70, 600, 440, SWP_SHOWWINDOW);
-        let _ = SetForegroundWindow(cover);
+        let _ = SetWindowPos(cover, Some(HWND_TOP), 70, 70, 600, 440, SWP_SHOWWINDOW | SWP_NOACTIVATE);
     }
-    // Windows may reject a background process's foreground request. The
-    // approved desktop test can activate the returned fixture normally.
-    let activation_deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
-    while unsafe { GetForegroundWindow() } != cover {
-        assert!(std::time::Instant::now() < activation_deadline, "Activate disposable cover to run focus test");
-        animate(hwnd, 1);
-    }
+    // Covering does not require the test to become foreground. Keep the user's
+    // existing app active and still verify actual decoded source motion.
+    let foreground = unsafe { GetForegroundWindow() };
+    assert_ne!(foreground, hwnd, "source must be unfocused for this test");
     let covered_start = clock::now();
     animate(hwnd, 3);
     let save_clip = ring.lock().snapshot(2).unwrap();
@@ -135,7 +131,7 @@ fn covered_window_keeps_motion_while_saving_and_recording() {
     let save = std::thread::spawn(move || crate::mux::write_mp4(&save_path, &save_clip).unwrap());
     animate(hwnd, 3);
     save.join().unwrap();
-    assert_eq!(unsafe { GetForegroundWindow() }, cover, "Capture/save must not steal focus");
+    assert_eq!(unsafe { GetForegroundWindow() }, foreground, "Capture/save must not steal focus");
     let covered_end = clock::now();
     let clip = ring.lock().snapshot(30).unwrap();
     let covered: Vec<_> = clip.video.iter().filter(|p| p.pts >= covered_start && p.pts <= covered_end).collect();

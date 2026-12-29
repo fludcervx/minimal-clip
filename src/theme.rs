@@ -26,7 +26,7 @@ pub fn is_dark(theme: Theme) -> bool {
         Theme::Light => false,
         Theme::Dark => true,
         Theme::Paper => false,
-        Theme::Ink | Theme::Copper => true,
+        Theme::Ink | Theme::Copper | Theme::DeepInk | Theme::PaperDark | Theme::Oxblood => true,
     }
 }
 
@@ -108,6 +108,9 @@ mod tests {
         for (theme, base, accent) in [
             (Theme::Ink, rgb(0x20, 0x21, 0x1d), rgb(0xe1, 0x76, 0x42)),
             (Theme::Copper, rgb(0x25, 0x1a, 0x15), rgb(0xc9, 0x8a, 0x60)),
+            (Theme::DeepInk, rgb(0x10, 0x12, 0x0f), rgb(0xe1, 0x76, 0x42)),
+            (Theme::PaperDark, rgb(0x2d, 0x2d, 0x25), rgb(0xe1, 0x76, 0x42)),
+            (Theme::Oxblood, rgb(0x26, 0x0e, 0x14), rgb(0xce, 0x61, 0x5b)),
         ] {
             let mut cfg = crate::config::Config::default();
             cfg.theme = theme;
@@ -149,19 +152,36 @@ impl Palette {
             p.dim_text = rgb(0x59, 0x5b, 0x50);
             p.accent = rgb(0xe1, 0x76, 0x42);
         }
-        if matches!(cfg.theme, Theme::Ink | Theme::Copper) {
+        if matches!(cfg.theme, Theme::Ink | Theme::Copper | Theme::DeepInk | Theme::PaperDark | Theme::Oxblood) {
             let copper = cfg.theme == Theme::Copper;
             p.background_color = if copper { rgb(0x25, 0x1a, 0x15) } else { rgb(0x20, 0x21, 0x1d) };
             p.field_color = if copper { rgb(0x2a, 0x1c, 0x16) } else { rgb(0x2d, 0x2e, 0x28) };
+            p.text = if copper { rgb(0xf0, 0xe7, 0xdb) } else { rgb(0xf0, 0xed, 0xe4) };
+            p.dim_text = rgb(0xc4, 0xbf, 0xae);
+            p.accent = if copper { rgb(0xc9, 0x8a, 0x60) } else { rgb(0xe1, 0x76, 0x42) };
+            match cfg.theme {
+                Theme::DeepInk => {
+                    p.background_color = rgb(0x10, 0x12, 0x0f);
+                    p.field_color = rgb(0x1a, 0x1c, 0x17);
+                }
+                Theme::PaperDark => {
+                    p.background_color = rgb(0x2d, 0x2d, 0x25);
+                    p.field_color = rgb(0x37, 0x37, 0x2e);
+                }
+                Theme::Oxblood => {
+                    p.background_color = rgb(0x26, 0x0e, 0x14);
+                    p.field_color = rgb(0x29, 0x0f, 0x16);
+                    p.text = rgb(0xf3, 0xe9, 0xe3);
+                    p.accent = rgb(0xce, 0x61, 0x5b);
+                }
+                _ => {}
+            }
             unsafe {
                 let _ = windows::Win32::Graphics::Gdi::DeleteObject(p.background.into());
                 let _ = windows::Win32::Graphics::Gdi::DeleteObject(p.field.into());
                 p.background = CreateSolidBrush(p.background_color);
                 p.field = CreateSolidBrush(p.field_color);
             }
-            p.text = if copper { rgb(0xf0, 0xe7, 0xdb) } else { rgb(0xf0, 0xed, 0xe4) };
-            p.dim_text = rgb(0xc4, 0xbf, 0xae);
-            p.accent = if copper { rgb(0xc9, 0x8a, 0x60) } else { rgb(0xe1, 0x76, 0x42) };
         }
         if let Some(accent) = parse_color(&cfg.accent) {
             p.accent = accent;

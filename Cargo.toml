@@ -1,6 +1,6 @@
 [package]
 name = "minimal-clip"
-version = "0.5.1"
+version = "0.5.2"
 authors = ["Fludworks contributors"]
 edition = "2024"
 description = "Minimal Clip standalone Windows replay recorder"

@@ -31,6 +31,7 @@ mod settings;
 #[cfg(test)]
 mod test_support;
 mod theme;
+mod thumbnails;
 mod util;
 
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, LPARAM, WPARAM};
