@@ -6,6 +6,7 @@ use crate::clock::SECOND;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Starting,
+    Waiting,
     Live,
     Recovering,
     Stopped,

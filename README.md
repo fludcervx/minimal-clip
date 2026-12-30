@@ -18,10 +18,11 @@ Clips go to **Videos → Minimal Clip** by default. Change the folder in Setting
 
 - Independent replay-buffer and saved-clip durations.
 - A searchable visual window/app chooser with live previews, plus separate numbered screen cards. Optional app following handles changing window titles. The Windows selection outline stays enabled.
-- Audio that follows your chosen app, plus optional microphone and additional apps.
+- Audio that follows your chosen app, searchable extra-app cards, mute/level controls and an optional microphone. Device choices stay on a separate page.
 - Saved app profiles and optional priority-based automatic selection.
 - Local thumbnail library with playback and Open folder.
 - Tray controls, keyboard shortcuts and full-session recording.
+- Save available replay before applying source/format changes. Capture restarts in the background; unavailable saved apps wait quietly.
 - Fludworks palettes, adjustable tinted glass and custom accent colors.
 
 No account, subscription, telemetry or game injection. No Python or FFmpeg installation required.

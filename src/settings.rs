@@ -94,6 +94,15 @@ const ID_SAVE_SLIDER: i32 = 261;
 const ID_HISTORY_VALUE: i32 = 262;
 const ID_SAVE_VALUE: i32 = 263;
 const ID_CHOOSE_SOURCE: i32 = 264;
+const ID_AUDIO_CARD: i32 = 270;
+const ID_AUDIO_PREV: i32 = 273;
+const ID_AUDIO_NEXT: i32 = 274;
+const ID_AUDIO_MUTE: i32 = 275;
+const ID_AUDIO_FOLLOW: i32 = 276;
+const ID_AUDIO_DEVICES: i32 = 277;
+const ID_AUDIO_BACK: i32 = 278;
+const ID_MIC_SLIDER: i32 = 279;
+const ID_MIC_LEVEL: i32 = 280;
 const ID_TARGET_WINDOW: i32 = 138;
 const ID_TARGET_REFRESH: i32 = 139;
 const ID_TARGET_HINT: i32 = 140;
@@ -610,6 +619,48 @@ mod integration_tests {
     }
 
     #[test]
+    #[ignore = "opens native audio cards/devices to check add, mute, paging and draft isolation"]
+    fn audio_cards_and_devices_keep_changes_in_draft() {
+        let cfg = Config {
+            app_tracks: vec!["Chat: discord.exe | volume=70".into(), "Music: music.exe | volume=50".into()],
+            ..Config::default()
+        };
+        open(cfg.clone());
+        let root = window().unwrap();
+        STATE.with(|s| s.borrow().as_ref().unwrap().show_page(2));
+        assert!(!unsafe { IsWindowVisible(item(root, ID_SYSTEM_DEVICE)) }.as_bool());
+        assert!(unsafe { IsWindowVisible(item(root, ID_AUDIO_CARD)) }.as_bool());
+        unsafe {
+            SendMessageW(root, WM_COMMAND, Some(WPARAM(ID_AUDIO_MUTE as usize)), None);
+        }
+        STATE.with(|state| {
+            let state = state.borrow();
+            let s = state.as_ref().unwrap();
+            assert_eq!(audio::AppTrack::parse(&s.read().app_tracks[0]).unwrap().volume, 0);
+            assert_eq!(s.cfg, cfg);
+        });
+        choose_audio_source("third.exe");
+        choose_audio_source("fourth.exe");
+        STATE.with(|state| {
+            let state = state.borrow();
+            let s = state.as_ref().unwrap();
+            assert_eq!(s.audio_card_page.get(), 1);
+            assert_eq!(s.read().app_tracks.len(), 4);
+        });
+        unsafe {
+            SendMessageW(root, WM_COMMAND, Some(WPARAM(ID_AUDIO_DEVICES as usize)), None);
+        }
+        assert!(unsafe { IsWindowVisible(item(root, ID_MIC_DEVICE)) }.as_bool());
+        unsafe {
+            SendMessageW(root, WM_COMMAND, Some(WPARAM(ID_AUDIO_BACK as usize)), None);
+        }
+        assert!(!unsafe { IsWindowVisible(item(root, ID_MIC_DEVICE)) }.as_bool());
+        unsafe {
+            DestroyWindow(root).unwrap();
+        }
+    }
+
+    #[test]
     #[ignore = "opens the visual source picker and verifies cancellation and source-only drafts"]
     fn visual_source_picker_cancel_and_draft_are_explicit() {
         let cfg = Config { source_locked: false, theme: Theme::Copper, ..Config::default() };
@@ -894,6 +945,8 @@ struct Settings {
     thumbnail_batch: RefCell<Option<crate::thumbnails::Batch>>,
     thumbnail_ready: Cell<u8>,
     thumbnail_retry_at: Cell<i64>,
+    close_after_apply: Cell<bool>,
+    audio_card_page: Cell<usize>,
 }
 
 static STATE: UiCell<RefCell<Option<Settings>>> = UiCell::new(RefCell::new(None));
@@ -909,13 +962,13 @@ pub fn update_capture_state(state: app::CaptureState, quitting: bool) {
         // lifecycle label or enable saving while the source is unavailable.
         let text = match state {
             app::CaptureState::Active => "Stop capture",
-            app::CaptureState::Stopping => "Stopping...",
+            app::CaptureState::Stopping => "Keep capture stopped",
             app::CaptureState::Stopped => "Resume capture",
         };
         set_text(item(hwnd, ID_CAPTURE), text);
         set_text(item(hwnd, ID_EXIT), if quitting { "Finishing..." } else { "Exit app" });
         unsafe {
-            let _ = EnableWindow(item(hwnd, ID_CAPTURE), !quitting && state != app::CaptureState::Stopping);
+            let _ = EnableWindow(item(hwnd, ID_CAPTURE), !quitting);
             let _ = EnableWindow(item(hwnd, ID_EXIT), !quitting);
             if quitting || state != app::CaptureState::Active {
                 let _ = EnableWindow(item(hwnd, ID_SAVE), false);
@@ -1121,6 +1174,8 @@ pub fn open(cfg: Config) {
             thumbnail_batch: RefCell::new(None),
             thumbnail_ready: Cell::new(0),
             thumbnail_retry_at: Cell::new(0),
+            close_after_apply: Cell::new(false),
+            audio_card_page: Cell::new(0),
         };
         let (w, h) = state.build(dpi);
 
@@ -1267,7 +1322,7 @@ impl Settings {
                 let names = if id == ID_TARGET_MODE {
                     ["Screen", "Window", "Program"]
                 } else {
-                    ["This app", "All sound", "Apps only"]
+                    ["Chosen app", "All sound", "Apps only"]
                 };
                 for (i, name) in names.iter().enumerate() {
                     self.create(
@@ -1305,7 +1360,7 @@ impl Settings {
         button(ID_OPEN, "Open folder", BS_PUSHBUTTON, (s(862), s(500), s(190), s(36)));
         button(ID_OPEN_LAST, "Open latest", BS_PUSHBUTTON, (s(862), s(548), s(190), s(36)));
         button(ID_EXIT, "Exit app", BS_PUSHBUTTON, (s(16), s(668), s(160), s(38)));
-        static_text(ID_APPLIED, "Changes apply only when you save settings.", (s(230), s(708), s(580), s(30)));
+        static_text(ID_APPLIED, "Apply saves pending changes from every page.", (s(230), s(708), s(580), s(30)));
         button(ID_APPLY, "Apply changes", BS_OWNERDRAW, (s(652), s(660), s(160), s(36)));
         button(ID_CANCEL, "Undo changes", BS_PUSHBUTTON, (s(494), s(660), s(145), s(36)));
         static_text(ID_CAPTURE_STATUS, "Starting capture...", (s(210), s(66), s(602), s(48)));
@@ -1451,6 +1506,10 @@ impl Settings {
         send(self.hwnd, ID_SOURCE_VOLUME, TBM_SETRANGE, 1, 200 << 16);
         send(self.hwnd, ID_SOURCE_VOLUME, TBM_SETPOS, 1, cfg.source_volume as isize);
         static_text(ID_SOURCE_LEVEL, "", (s(742), s(160), s(55), row_h));
+        static_text(ID_AUDIO_FOLLOW, "", (x, s(190), s(565), row_h));
+        self.page.set(7);
+        heading("Audio devices", x, s(24));
+        static_text(-1, "Defaults follow Windows. Change a device only when needed.", (x, s(120), s(565), s(46)));
         label("System output", x, s(190));
         let mut outputs = vec!["Default output".to_string()];
         outputs.extend(self.outputs.iter().map(|d| d.name.clone()));
@@ -1461,7 +1520,11 @@ impl Settings {
             &outputs,
             self.outputs.iter().position(|d| d.id == cfg.system_audio_device).map_or(0, |i| i + 1),
         );
-        checkbox(ID_MIC, "Microphone", x, s(228), s(180), cfg.microphone);
+        self.page.set(2);
+        checkbox(ID_MIC, "Record microphone", x, s(228), s(240), cfg.microphone);
+        button(ID_AUDIO_DEVICES, "Devices...", BS_PUSHBUTTON, (s(650), s(228), s(130), row_h));
+        self.page.set(7);
+        label("Microphone device", x, s(228));
         let mut mics = vec!["Default microphone".to_string()];
         mics.extend(self.mics.iter().map(|d| d.name.clone()));
         combo(
@@ -1471,6 +1534,8 @@ impl Settings {
             &mics,
             self.mics.iter().position(|d| d.id == cfg.microphone_device).map_or(0, |i| i + 1),
         );
+        button(ID_AUDIO_BACK, "Back to Audio", BS_PUSHBUTTON, (x, s(614), s(200), s(36)));
+        self.page.set(2);
         label("Mic level (%)", x, s(264));
         edit(
             ID_MIC_VOLUME,
@@ -1478,7 +1543,19 @@ impl Settings {
             (ES_NUMBER | ES_AUTOHSCROLL) as u32,
             (cx, s(264), s(60), row_h),
         );
-        checkbox(ID_SEPARATE, "Save separate tracks", s(530), s(264), s(270), cfg.separate_audio_tracks);
+        self.create(
+            w!("msctls_trackbar32"),
+            "",
+            WS_TABSTOP.0,
+            Default::default(),
+            (s(430), s(264), s(300), s(28)),
+            ID_MIC_SLIDER,
+            font,
+        );
+        send(self.hwnd, ID_MIC_SLIDER, TBM_SETRANGE, 1, 400 << 16);
+        send(self.hwnd, ID_MIC_SLIDER, TBM_SETPOS, 1, cfg.microphone_volume as isize);
+        static_text(ID_MIC_LEVEL, "", (s(742), s(264), s(55), row_h));
+        checkbox(ID_SEPARATE, "Save separate tracks for editing", x, s(578), s(500), cfg.separate_audio_tracks);
         checkbox(ID_AUDIO_EXTRAS, "Include optional apps", x, s(302), s(280), cfg.audio_extras_enabled);
         let list = self.create(
             w!("LISTBOX"),
@@ -1490,6 +1567,9 @@ impl Settings {
             font,
         );
         p.apply_to_control(list, w!("DarkMode_Explorer"));
+        for slot in 0..3 {
+            button(ID_AUDIO_CARD + slot, "", BS_OWNERDRAW, (x + s(slot * 190), s(332), s(180), s(78)));
+        }
         button(ID_ADD_APP, "Add app...", BS_PUSHBUTTON, (x, s(420), s(100), s(28)));
         button(ID_REMOVE_APP, "Remove", BS_PUSHBUTTON, (s(342), s(420), s(90), s(28)));
         static_text(-1, "Level", (s(448), s(426), s(55), row_h));
@@ -1506,6 +1586,9 @@ impl Settings {
         send(self.hwnd, ID_APP_VOLUME, TBM_SETRANGE, 1, 200 << 16);
         static_text(ID_APP_LEVEL, "", (s(742), s(426), s(55), row_h));
         static_text(ID_APP_HINT, "", (x, s(454), s(565), s(42)));
+        button(ID_AUDIO_PREV, "Previous", BS_PUSHBUTTON, (x, s(508), s(110), row_h));
+        button(ID_AUDIO_MUTE, "Mute selected", BS_PUSHBUTTON, (s(360), s(508), s(200), row_h));
+        button(ID_AUDIO_NEXT, "Next", BS_PUSHBUTTON, (s(680), s(508), s(110), row_h));
 
         self.page.set(3);
         let x = s(230);
@@ -1663,6 +1746,13 @@ impl Settings {
                 let visible = match id {
                     ID_MONITOR | ID_TARGET_WINDOW | ID_TARGET_REFRESH => false,
                     ID_MODE_CHOICE..=242 => false,
+                    ID_APP_TRACKS => false,
+                    ID_MIC_VOLUME => false,
+                    ID_AUDIO_CARD..=272 => {
+                        page == 2
+                            && self.audio_card_page.get() * 3 + ((id - ID_AUDIO_CARD) as usize)
+                                < self.audio_rules.borrow().len()
+                    }
                     ID_NEXT_METERS => page == 0 && self.live.borrow().2.len() > 3,
                     ID_CARD..=225 => page == 5 && offset + ((id - ID_CARD) as usize) < cards,
                     _ => group == PAGE_ALL || group == page,
@@ -1834,6 +1924,32 @@ impl Settings {
             send(h, ID_APP_TRACKS, LB_SETCURSEL, selected.min(self.audio_rules.borrow().len() - 1), 0);
         }
         self.refresh_audio_level();
+        let count = self.audio_rules.borrow().len();
+        self.audio_card_page.set(self.audio_card_page.get().min(count.saturating_sub(1) / 3));
+        for slot in 0..3 {
+            let index = self.audio_card_page.get() * 3 + slot;
+            let label = self
+                .audio_rules
+                .borrow()
+                .get(index)
+                .and_then(|r| audio::AppTrack::parse(r))
+                .map(|r| {
+                    format!("{} · {}", r.name, if r.volume == 0 { "Muted".into() } else { format!("{}%", r.volume) })
+                })
+                .unwrap_or_default();
+            set_text(item(h, ID_AUDIO_CARD + slot as i32), &label);
+            unsafe {
+                let _ = InvalidateRect(Some(item(h, ID_AUDIO_CARD + slot as i32)), None, false);
+            }
+        }
+        unsafe {
+            let _ = EnableWindow(item(h, ID_AUDIO_PREV), self.audio_card_page.get() > 0);
+            let _ = EnableWindow(item(h, ID_AUDIO_NEXT), (self.audio_card_page.get() + 1) * 3 < count);
+        }
+        self.apply_page_visibility();
+        if self.page.get() == 2 {
+            self.invalidate_page();
+        }
     }
     fn refresh_audio_level(&self) {
         let i = send(self.hwnd, ID_APP_TRACKS, LB_GETCURSEL, 0, 0);
@@ -1843,9 +1959,11 @@ impl Settings {
         let level = rule.as_ref().map_or(0, |r| r.volume);
         send(self.hwnd, ID_APP_VOLUME, TBM_SETPOS, 1, level as isize);
         set_text(item(self.hwnd, ID_APP_LEVEL), &format!("{level}%"));
+        set_text(item(self.hwnd, ID_AUDIO_MUTE), if level == 0 { "Unmute to 100%" } else { "Mute selected" });
         unsafe {
             let _ = EnableWindow(item(self.hwnd, ID_APP_VOLUME), rule.is_some());
             let _ = EnableWindow(item(self.hwnd, ID_REMOVE_APP), i >= 0);
+            let _ = EnableWindow(item(self.hwnd, ID_AUDIO_MUTE), i >= 0);
         }
     }
 
@@ -1977,9 +2095,12 @@ impl Settings {
         let policy = cfg.audio_config();
         let apps = audio::app_capture_supported() && (!policy.system || cfg.separate_audio_tracks);
         set_text(item(h, ID_SOURCE_LEVEL), &format!("{}%", cfg.source_volume));
+        set_text(item(h, ID_MIC_LEVEL), &format!("{}%", cfg.microphone_volume));
         set_text(
             item(h, ID_APP_HINT),
-            if !audio::app_capture_supported() {
+            if !cfg.audio_extras_enabled {
+                "Optional apps are off. Turn on Include optional apps to record them."
+            } else if !audio::app_capture_supported() {
                 "Per-app capture requires a supported Windows build."
             } else if policy.system {
                 "Whole-system audio includes Discord/music. Choose Selected apps only to filter; app faders affect separate tracks only."
@@ -1988,6 +2109,14 @@ impl Settings {
             },
         );
         let window_mode = combo_index(h, ID_TARGET_MODE) != 0;
+        set_text(
+            item(h, ID_AUDIO_FOLLOW),
+            &if window_mode {
+                format!("Follows {} · optional apps are separate", cfg.capture_program)
+            } else {
+                "Screen audio includes all apps. Use Apps only to isolate sound.".into()
+            },
+        );
         set_text(
             item(h, ID_TARGET_LABEL),
             &if window_mode {
@@ -2025,6 +2154,7 @@ impl Settings {
             (ID_SOURCE_VOLUME, cfg.audio_scope != AudioScope::Apps && cfg.system_audio),
             (ID_MIC_DEVICE, cfg.microphone),
             (ID_MIC_VOLUME, cfg.microphone),
+            (ID_MIC_SLIDER, cfg.microphone),
             (ID_APP_TRACKS, apps),
             (ID_ADD_APP, apps),
             (ID_REMOVE_APP, apps && selected >= 0),
@@ -2439,49 +2569,39 @@ fn browse(owner: HWND, current: &str, folders: bool) -> Option<String> {
 /// Pop up the apps currently playing audio under the "Add app..." button and
 /// add the chosen one to the app track list.
 fn add_app(hwnd: HWND) {
-    let apps = audio::apps_with_audio();
-    unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return };
-        if apps.is_empty() {
-            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, w!("No apps are playing sound right now"));
-        }
-        for (i, exe) in apps.iter().enumerate() {
-            let t = wide(exe);
-            let _ = AppendMenuW(menu, MF_STRING, i + 1, PCWSTR(t.as_ptr()));
-        }
-        let mut r = RECT::default();
-        let _ = GetWindowRect(item(hwnd, ID_ADD_APP), &mut r);
-        let cmd =
-            TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, r.left, r.bottom, None, hwnd, None);
-        let _ = DestroyMenu(menu);
-        let Some(exe) = apps.get((cmd.0 as usize).wrapping_sub(1)) else { return };
-        STATE.with(|state| {
-            if let Some(s) = state.borrow().as_ref() {
-                let draft = s.read();
-                if draft.audio_scope == AudioScope::FollowCapture
-                    && draft.system_audio
-                    && draft.capture_program.eq_ignore_ascii_case(exe)
-                {
-                    set_text(item(hwnd, ID_APPLIED), "Already following this app. Adjust Source level above.");
-                    return;
-                }
-                let duplicate = s
-                    .audio_rules
-                    .borrow()
-                    .iter()
-                    .filter_map(|r| audio::AppTrack::parse(r))
-                    .any(|r| r.exes.iter().any(|e| e.eq_ignore_ascii_case(exe)));
-                if !duplicate {
-                    send(hwnd, ID_AUDIO_EXTRAS, BM_SETCHECK, 1, 0);
-                    s.audio_rules.borrow_mut().push(format!("{}: {}", crate::rt::path::file_stem(exe), exe));
-                }
-                let i = s.audio_rules.borrow().len().saturating_sub(1);
-                s.refresh_audio_list(i);
-            }
-        });
+    let args = STATE.with(|state| state.borrow().as_ref().map(|s| (s.read(), s.dpi, s.font)));
+    if let Some((cfg, dpi, font)) = args {
+        crate::source_picker::open_audio(hwnd, cfg, dpi, font);
     }
 }
-
+pub(crate) fn choose_audio_source(exe: &str) {
+    STATE.with(|state| {
+        let state = state.borrow();
+        let Some(s) = state.as_ref() else { return };
+        let draft = s.read();
+        if draft.audio_scope == AudioScope::FollowCapture
+            && draft.system_audio
+            && draft.capture_program.eq_ignore_ascii_case(exe)
+        {
+            set_text(item(s.hwnd, ID_APPLIED), "Already following this app. Adjust Chosen app level.");
+            return;
+        }
+        let existing = s.audio_rules.borrow().iter().position(|r| {
+            audio::AppTrack::parse(r).is_some_and(|r| r.exes.iter().any(|e| e.eq_ignore_ascii_case(exe)))
+        });
+        let index = if let Some(i) = existing {
+            i
+        } else {
+            s.audio_rules.borrow_mut().push(format!("{}: {}", crate::rt::path::file_stem(exe), exe));
+            s.audio_rules.borrow().len() - 1
+        };
+        send(s.hwnd, ID_AUDIO_EXTRAS, BM_SETCHECK, 1, 0);
+        s.audio_card_page.set(index / 3);
+        s.refresh_audio_list(index);
+        s.update_dependent();
+        set_text(item(s.hwnd, ID_APPLIED), "Audio app added in draft. Apply changes to record it.");
+    });
+}
 /// Checkboxes ignore the text colour they're given, so in dark mode they're
 /// drawn here: the themed box, then the label in the palette's colours.
 fn draw_checkbox(nm: &NMCUSTOMDRAW, p: &Palette, font: HFONT, dpi: u32) -> LRESULT {
@@ -2714,74 +2834,123 @@ fn apply_form(hwnd: HWND, close_after: bool) -> bool {
         return false;
     }
     let Some(cfg) = STATE.with(|s| s.borrow().as_ref().map(|s| s.read())) else { return false };
+    #[cfg(test)]
+    let preserve = false;
     #[cfg(not(test))]
-    if app::capture_state().0 == app::CaptureState::Active && app::current_config().capture_settings_differ(&cfg) {
-        unsafe {
-            if MessageBoxW(
-                Some(hwnd),
-                w!(
-                    "Changing capture sources or format clears replay history and finishes any current recording. Apply these changes?"
-                ),
-                w!("Restart capture?"),
-                MB_YESNO | MB_ICONQUESTION,
-            ) != IDYES
-            {
+    let preserve =
+        if app::capture_state().0 == app::CaptureState::Active && app::current_config().capture_settings_differ(&cfg) {
+            let Some(choice) = confirm_capture_change(hwnd) else {
                 return false;
-            }
-        }
-    }
-    match app::try_apply_config(cfg.clone()) {
+            };
+            choice
+        } else {
+            false
+        };
+    let result = if preserve { app::try_apply_preserving(cfg.clone()) } else { app::try_apply_config(cfg.clone()) };
+    match result {
         Ok(outcome) => {
-            STATE.with(|s| {
-                if let Some(state) = s.borrow_mut().as_mut() {
-                    state.palette = Palette::from_config(&cfg);
-                    state.palette.apply_to_window(hwnd, state.dpi);
-                    for &(ctl, _) in state.controls.borrow().iter() {
-                        unsafe {
-                            let _ = SetWindowTheme(
-                                ctl,
-                                if state.palette.dark { w!("DarkMode_Explorer") } else { w!("Explorer") },
-                                PCWSTR::null(),
-                            );
-                        }
+            if outcome.pending {
+                STATE.with(|s| {
+                    if let Some(s) = s.borrow().as_ref() {
+                        s.close_after_apply.set(close_after);
                     }
-                    state.cfg = cfg;
-                    unsafe {
-                        let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE);
-                    }
-                }
-            });
-            let warning = outcome.warning.is_some();
-            let message = outcome.warning.unwrap_or_else(|| {
-                if outcome.capture_restarting {
-                    "Settings saved. Capture is restarting.".into()
-                } else {
-                    "Settings saved.".into()
-                }
-            });
-            set_text(item(hwnd, ID_APPLIED), &message);
-            if warning {
-                crate::log!("{message}");
+                });
+                set_text(item(hwnd, ID_APPLIED), "Saving replay first. Settings will change only after it is saved.");
+                return true;
             }
-            if close_after && !warning {
-                unsafe {
-                    let _ = DestroyWindow(hwnd);
-                }
-            }
-            true
+            finish_apply_form(hwnd, cfg, outcome, close_after)
         }
         Err(e) => {
             crate::log!("settings apply failed: {e}");
-            set_text(item(hwnd, ID_APPLIED), "Not saved. Previous settings kept.");
-            // The draft remains available, including on Save & close.
-            #[cfg(not(test))]
-            unsafe {
-                let text = wide(&e);
-                MessageBoxW(Some(hwnd), PCWSTR(text.as_ptr()), w!("Settings were not saved"), MB_OK | MB_ICONERROR);
-            }
+            set_text(item(hwnd, ID_APPLIED), &format!("Not saved: {e}"));
             false
         }
     }
+}
+
+#[cfg(not(test))]
+fn confirm_capture_change(hwnd: HWND) -> Option<bool> {
+    let save = wide("Save replay and apply\nSave the full available buffer first.");
+    let discard = wide("Apply without saving\nDiscard replay history and restart capture.");
+    let buttons = [
+        TASKDIALOG_BUTTON { nButtonID: 1001, pszButtonText: PCWSTR(save.as_ptr()) },
+        TASKDIALOG_BUTTON { nButtonID: 1002, pszButtonText: PCWSTR(discard.as_ptr()) },
+    ];
+    let dialog = TASKDIALOGCONFIG {
+        cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
+        hwndParent: hwnd,
+        dwFlags: TDF_USE_COMMAND_LINKS
+            | TDF_ALLOW_DIALOG_CANCELLATION
+            | TDF_POSITION_RELATIVE_TO_WINDOW
+            | TDF_SIZE_TO_CONTENT,
+        dwCommonButtons: TDCBF_CANCEL_BUTTON,
+        pszWindowTitle: w!("Change capture?"),
+        pszMainInstruction: w!("Keep your replay before changing capture?"),
+        pszContent: w!(
+            "Video/audio source or quality changes need a capture restart. Apply includes pending changes from every page. A full-session recording finishes normally.\n\nSaving keeps the history available now as a separate MP4 for later editing; it does not stitch clips or recover missing frames. No available footage means no file is created."
+        ),
+        cButtons: buttons.len() as u32,
+        pButtons: buttons.as_ptr(),
+        nDefaultButton: 1001,
+        ..Default::default()
+    };
+    let mut choice = 0;
+    if unsafe { TaskDialogIndirect(&dialog, Some(&mut choice), None, None) }.is_err() {
+        return None;
+    }
+    match choice {
+        1001 => Some(true),
+        1002 => Some(false),
+        _ => None,
+    }
+}
+
+fn finish_apply_form(hwnd: HWND, cfg: Config, outcome: app::ApplyOutcome, close_after: bool) -> bool {
+    STATE.with(|s| {
+        if let Some(state) = s.borrow_mut().as_mut() {
+            state.palette = Palette::from_config(&cfg);
+            state.palette.apply_to_window(hwnd, state.dpi);
+            for &(ctl, _) in state.controls.borrow().iter() {
+                unsafe {
+                    let mut class = [0u16; 16];
+                    let n = GetClassNameW(ctl, &mut class).max(0) as usize;
+                    if String::from_utf16_lossy(&class[..n]) == "BUTTON"
+                        && GetWindowLongW(ctl, GWL_STYLE) as u32 & BS_TYPEMASK as u32 == BS_OWNERDRAW as u32
+                    {
+                        round_input(ctl, state.dpi);
+                        continue;
+                    }
+                    let _ = SetWindowTheme(
+                        ctl,
+                        if state.palette.dark { w!("DarkMode_Explorer") } else { w!("Explorer") },
+                        PCWSTR::null(),
+                    );
+                }
+            }
+            state.cfg = cfg;
+            unsafe {
+                let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE);
+            }
+        }
+    });
+    let warning = outcome.warning.is_some();
+    let message = outcome.warning.unwrap_or_else(|| {
+        if outcome.capture_restarting {
+            "Settings saved. Capture is restarting.".into()
+        } else {
+            "Settings saved.".into()
+        }
+    });
+    set_text(item(hwnd, ID_APPLIED), &message);
+    if warning {
+        crate::log!("{message}");
+    }
+    if close_after && !warning {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+    true
 }
 
 /// Source chooser commits only the source fields to the settings draft.
@@ -3095,6 +3264,9 @@ fn draw_control(draw: &DRAWITEMSTRUCT, s: &Settings) {
             combo_index(s.hwnd, ID_TARGET_MODE) == (id - ID_MODE_CHOICE) as usize
         } else if (ID_SCOPE_CHOICE..ID_SCOPE_CHOICE + 3).contains(&id) {
             combo_index(s.hwnd, ID_AUDIO_SCOPE) == (id - ID_SCOPE_CHOICE) as usize
+        } else if (ID_AUDIO_CARD..ID_AUDIO_CARD + 3).contains(&id) {
+            send(s.hwnd, ID_APP_TRACKS, LB_GETCURSEL, 0, 0)
+                == (s.audio_card_page.get() * 3 + (id - ID_AUDIO_CARD) as usize) as isize
         } else {
             false
         };
@@ -3293,6 +3465,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             }
                         }
                     }
+                    if HWND(lparam.0 as _) == item(hwnd, ID_MIC_SLIDER) {
+                        set_text(
+                            item(hwnd, ID_MIC_VOLUME),
+                            &send(hwnd, ID_MIC_SLIDER, TBM_GETPOS, 0, 0).clamp(0, 400).to_string(),
+                        );
+                    }
                     s.update_dependent();
                 }
             });
@@ -3309,6 +3487,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_TIMER => {
             if unsafe { IsIconic(hwnd).as_bool() } {
                 return LRESULT(0);
+            }
+            if let Some(completion) = app::take_apply_completion() {
+                match completion {
+                    Ok((cfg, outcome)) => {
+                        let close_after =
+                            STATE.with(|s| s.borrow().as_ref().is_some_and(|s| s.close_after_apply.replace(false)));
+                        finish_apply_form(hwnd, cfg, outcome, close_after);
+                        if close_after {
+                            return LRESULT(0);
+                        }
+                    }
+                    Err(error) => set_text(item(hwnd, ID_APPLIED), &error),
+                }
             }
             STATE.with(|state| {
                 if let Some(s) = state.borrow().as_ref() {
@@ -3341,10 +3532,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             STATE.with(|state| {
                 if let Some(s) = state.borrow().as_ref() {
                     let dirty = s.read() != s.cfg;
-                    set_text(item(hwnd, ID_APPLY), if dirty { "Apply changes" } else { "Settings saved" });
+                    let pending_apply = app::apply_pending();
+                    set_text(
+                        item(hwnd, ID_APPLY),
+                        if pending_apply {
+                            "Saving replay..."
+                        } else if dirty {
+                            "Apply changes"
+                        } else {
+                            "Settings saved"
+                        },
+                    );
                     unsafe {
-                        let _ = EnableWindow(item(hwnd, ID_APPLY), dirty);
-                        let _ = EnableWindow(item(hwnd, ID_CANCEL), dirty);
+                        let _ = EnableWindow(item(hwnd, ID_APPLY), dirty && !pending_apply);
+                        let _ = EnableWindow(item(hwnd, ID_CANCEL), dirty && !pending_apply);
                     }
                     unsafe {
                         let _ = ShowWindow(
@@ -3396,6 +3597,36 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 ID_ADJUST_AUDIO => STATE.with(|state| {
                     if let Some(s) = state.borrow().as_ref() {
                         s.show_page(if id == ID_CHANGE_SOURCE { 1 } else { 2 });
+                    }
+                }),
+                ID_AUDIO_DEVICES | ID_AUDIO_BACK => STATE.with(|state| {
+                    if let Some(s) = state.borrow().as_ref() {
+                        s.show_page(if id == ID_AUDIO_DEVICES { 7 } else { 2 });
+                    }
+                }),
+                ID_AUDIO_CARD..=272 => STATE.with(|state| {
+                    if let Some(s) = state.borrow().as_ref() {
+                        let index = s.audio_card_page.get() * 3 + (id - ID_AUDIO_CARD) as usize;
+                        send(hwnd, ID_APP_TRACKS, LB_SETCURSEL, index, 0);
+                        s.refresh_audio_list(index);
+                    }
+                }),
+                ID_AUDIO_PREV | ID_AUDIO_NEXT => STATE.with(|state| {
+                    if let Some(s) = state.borrow().as_ref() {
+                        let page = s.audio_card_page.get();
+                        s.audio_card_page.set(if id == ID_AUDIO_PREV { page.saturating_sub(1) } else { page + 1 });
+                        s.refresh_audio_list(s.audio_card_page.get() * 3);
+                    }
+                }),
+                ID_AUDIO_MUTE => STATE.with(|state| {
+                    if let Some(s) = state.borrow().as_ref() {
+                        let index = send(hwnd, ID_APP_TRACKS, LB_GETCURSEL, 0, 0).max(0) as usize;
+                        let raw = s.audio_rules.borrow().get(index).cloned();
+                        if let Some(mut rule) = raw.and_then(|r| audio::AppTrack::parse(&r)) {
+                            rule.volume = if rule.volume == 0 { 100 } else { 0 };
+                            s.audio_rules.borrow_mut()[index] = rule.to_config_line();
+                            s.refresh_audio_list(index);
+                        }
                     }
                 }),
                 ID_CANCEL => {
@@ -3628,7 +3859,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_NOTIFY if lparam.0 != 0 => {
             let nm = unsafe { &*(lparam.0 as *const NMCUSTOMDRAW) };
             if nm.hdr.code == NM_CUSTOMDRAW && nm.dwDrawStage == CDDS_PREPAINT {
-                if matches!(nm.hdr.idFrom as i32, ID_APP_VOLUME | ID_SOURCE_VOLUME) {
+                if matches!(nm.hdr.idFrom as i32, ID_APP_VOLUME | ID_SOURCE_VOLUME | ID_MIC_SLIDER) {
                     if let Some(result) = STATE.with(|state| {
                         let state = state.try_borrow().ok()?;
                         Some(draw_audio_slider(nm, state.as_ref()?))

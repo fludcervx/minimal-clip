@@ -8,6 +8,8 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
+#[path = "support/tone.rs"]
+mod tone;
 
 unsafe extern "system" fn source_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
@@ -56,6 +58,7 @@ unsafe extern "system" fn source_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     }
 }
 fn main() -> Result<()> {
+    let _tone = std::env::args().any(|a| a == "--tone").then(|| tone::Tone::start(440.0));
     unsafe {
         let instance = GetModuleHandleW(None)?;
         RegisterClassW(&WNDCLASSW {

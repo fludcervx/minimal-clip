@@ -10,6 +10,8 @@ extern crate alloc;
 
 mod app;
 mod audio;
+#[cfg(test)]
+mod audio_acceptance;
 mod capture;
 mod capture_health;
 mod clock;

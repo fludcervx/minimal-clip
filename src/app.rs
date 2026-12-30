@@ -50,7 +50,7 @@ const CMD_CAPTURE: usize = 105;
 const MAX_SAVES: usize = 2;
 type ClipOutcome = Result<(String, u64), String>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CaptureState {
     Active,
     Stopping,
@@ -97,6 +97,10 @@ struct App {
     pipeline: Option<Pipeline>,
     capture_state: CaptureState,
     capture_stop: Option<rt::thread::JoinHandle>,
+    restart_after_stop: bool,
+    checkpoint: Jobs<ClipOutcome>,
+    pending_apply: Option<Config>,
+    apply_completion: Option<Result<(Config, ApplyOutcome), String>>,
     icons: TrayIcons,
     showing_error: bool,
     taskbar_created: u32,
@@ -367,6 +371,10 @@ fn run_config_ready(first_run: bool, cfg: Config, show_settings: bool, ready: im
             pipeline: Some(pipeline),
             capture_state: CaptureState::Active,
             capture_stop: None,
+            restart_after_stop: false,
+            checkpoint: Jobs::new(1),
+            pending_apply: None,
+            apply_completion: None,
             icons: TrayIcons::new(),
             showing_error: false,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
@@ -721,6 +729,23 @@ impl App {
     }
 
     fn poll_work(&mut self) {
+        for result in self.checkpoint.poll() {
+            let pending = self.pending_apply.take();
+            match result {
+                Ok(saved) => {
+                    self.on_clip_saved(Ok(saved));
+                    if let Some(cfg) = pending {
+                        let result = self.apply(cfg.clone()).map(|outcome| (cfg, outcome));
+                        self.apply_completion = Some(result);
+                    }
+                }
+                Err(e) => {
+                    self.last_save_message =
+                        format!("Replay preservation failed: {e}. Settings unchanged; history kept.");
+                    self.apply_completion = Some(Err(self.last_save_message.clone()));
+                }
+            }
+        }
         for result in self.saves.poll() {
             self.on_clip_saved(result);
         }
@@ -733,6 +758,7 @@ impl App {
                 || self.capture_state != CaptureState::Active
                 || self.recording.is_some()
                 || self.saves.pending() > 0
+                || self.pending_apply.is_some()
                 || settings::window().is_some()
                 || self.cfg.source_locked
                 || self.cfg.app_profiles.is_empty();
@@ -771,10 +797,14 @@ impl App {
             if self.pipeline.is_none() && self.capture_stop.is_none() {
                 self.ring.lock().clear();
                 self.capture_state = CaptureState::Stopped;
+                if core::mem::take(&mut self.restart_after_stop) && !self.quitting {
+                    self.resume_capture();
+                }
             }
         }
         if self.quitting
             && self.saves.pending() == 0
+            && self.checkpoint.pending() == 0
             && self.recording.is_none()
             && self.capture_state == CaptureState::Stopped
         {
@@ -789,6 +819,7 @@ impl App {
     }
 
     fn request_quit(&mut self) {
+        self.cancel_pending_apply();
         if !self.quitting {
             self.quitting = true;
             if self.capture_state == CaptureState::Active {
@@ -807,6 +838,7 @@ impl App {
     }
 
     fn stop_capture(&mut self) {
+        self.cancel_pending_apply();
         if self.quitting || self.capture_state != CaptureState::Active {
             return;
         }
@@ -855,9 +887,51 @@ fn open_folder(folder: &str, select: Option<&String>) {
 }
 
 impl App {
+    fn cancel_pending_apply(&mut self) {
+        self.restart_after_stop = false;
+        if self.pending_apply.take().is_some() {
+            self.apply_completion =
+                Some(Err("Settings change canceled by Stop/Exit. Accepted replay save will finish.".into()));
+        }
+    }
+
+    fn apply_preserving(&mut self, new: Config) -> Result<ApplyOutcome, String> {
+        if self.pending_apply.is_some() || self.checkpoint.pending() > 0 {
+            return Err("A replay is already being preserved. Please wait.".into());
+        }
+        if self.quitting || self.capture_state == CaptureState::Stopping {
+            return Err("Capture is finishing. Please wait.".into());
+        }
+        new.validate().map_err(|e| e.to_string())?;
+        if self.capture_state != CaptureState::Active || !self.cfg.capture_settings_differ(&new) {
+            return self.apply(new);
+        }
+        let clip = self.ring.lock().snapshot(self.cfg.replay_seconds);
+        let Some(clip) = clip else {
+            return self.apply(new);
+        };
+        let folder = self.cfg.save_folder.clone();
+        let stem = format!("Replay before change {}", util::timestamp());
+        self.checkpoint
+            .spawn(
+                move || {
+                    fs::create_dir_all(&folder)
+                        .and_then(|_| {
+                            let output = record::reserve_path(&folder, &stem)?;
+                            mux::write_mp4_to(output, &clip)
+                        })
+                        .map_err(|e| e.to_string())
+                },
+                || {},
+            )
+            .map_err(|e| e.to_string())?;
+        self.pending_apply = Some(new);
+        self.last_save_message = "Saving available replay before changing capture...".into();
+        Ok(ApplyOutcome { capture_restarting: false, warning: None, pending: true })
+    }
     /// Apply settings from the settings window.
     fn apply(&mut self, new: Config) -> Result<ApplyOutcome, String> {
-        if self.quitting || self.capture_state == CaptureState::Stopping {
+        if self.quitting || self.capture_state == CaptureState::Stopping || self.pending_apply.is_some() {
             return Err("Minimal Clip is finishing files. Settings were not changed.".into());
         }
         let old = self.cfg.commit_with(new, Config::save).map_err(|e| format!("Settings were not saved: {e}"))?;
@@ -868,13 +942,14 @@ impl App {
             if let Some(r) = &self.recording {
                 r.stop();
             }
-            self.pipeline = None; // joins the old threads first
-            self.ring.lock().clear();
-            self.pipeline = Some(Pipeline::start(&self.cfg, self.ring.clone()));
+            // poll_work owns the stop worker; never join a driver on the UI thread.
+            self.restart_after_stop = true;
+            self.capture_state = CaptureState::Stopping;
+            self.poll_work();
         } else if old.replay_seconds != self.cfg.replay_seconds {
             self.ring.lock().set_keep(self.cfg.replay_seconds);
         }
-        if let Some(p) = &self.pipeline {
+        if let Some(p) = self.pipeline.as_ref().filter(|_| !capture_restarting) {
             p.set_audio_levels(&self.cfg);
         }
         let hotkeys = |c: &Config| (c.hotkey_modifiers, c.hotkey_key, c.record_hotkey_modifiers, c.record_hotkey_key);
@@ -892,7 +967,7 @@ impl App {
             theme::set_menu_theme(theme::is_dark(self.cfg.theme));
         }
         self.refresh_tray();
-        Ok(ApplyOutcome { capture_restarting, warning })
+        Ok(ApplyOutcome { capture_restarting, warning, pending: false })
     }
 }
 
@@ -907,6 +982,17 @@ pub fn apply_config(cfg: Config) {
 pub struct ApplyOutcome {
     pub capture_restarting: bool,
     pub warning: Option<String>,
+    pub pending: bool,
+}
+
+pub fn try_apply_preserving(cfg: Config) -> Result<ApplyOutcome, String> {
+    with_app(|a| a.apply_preserving(cfg)).unwrap_or_else(|| Err("Recorder unavailable.".into()))
+}
+pub fn take_apply_completion() -> Option<Result<(Config, ApplyOutcome), String>> {
+    with_app(|a| a.apply_completion.take()).flatten()
+}
+pub fn apply_pending() -> bool {
+    with_app(|a| a.pending_apply.is_some()).unwrap_or(false)
 }
 
 pub fn try_apply_config(cfg: Config) -> Result<ApplyOutcome, String> {
@@ -1087,6 +1173,90 @@ fn show_menu(hwnd: HWND, cfg: &Config, recording: Option<bool>, capture: Capture
 #[cfg(test)]
 mod integration_tests {
     use super::*;
+    fn transition_fixture() -> App {
+        let cfg = Config::default();
+        App {
+            hwnd: HWND::default(),
+            ring: Arc::new(Mutex::new(Ring::new(cfg.replay_seconds))),
+            recording: None,
+            pipeline: None,
+            capture_state: CaptureState::Active,
+            capture_stop: None,
+            restart_after_stop: false,
+            checkpoint: Jobs::new(1),
+            pending_apply: None,
+            apply_completion: None,
+            icons: TrayIcons::new(),
+            showing_error: false,
+            taskbar_created: 0,
+            hotkey_ok: false,
+            record_hotkey_ok: false,
+            last_clip: None,
+            last_save_message: String::new(),
+            saves: Jobs::new(MAX_SAVES),
+            quitting: false,
+            profile_selector: Default::default(),
+            next_profile_check: 0,
+            cfg,
+        }
+    }
+    #[test]
+    fn stopping_worker_does_not_block_owner_and_stop_cancels_restart() {
+        let mut app = transition_fixture();
+        app.capture_state = CaptureState::Stopping;
+        app.restart_after_stop = true;
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        app.capture_stop = Some(
+            rt::thread::try_spawn("blocked stop fixture", move || {
+                let _ = rx.recv_timeout(std::time::Duration::from_secs(3));
+            })
+            .unwrap(),
+        );
+        let start = std::time::Instant::now();
+        app.poll_work();
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(500),
+            "owner waited on a running capture stop worker"
+        );
+        assert_eq!(app.capture_state, CaptureState::Stopping);
+        app.stop_capture();
+        assert!(!app.restart_after_stop);
+        tx.send(()).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while app.capture_state != CaptureState::Stopped && std::time::Instant::now() < end {
+            app.poll_work();
+            std::thread::yield_now();
+        }
+        assert_eq!(app.capture_state, CaptureState::Stopped);
+    }
+    #[test]
+    fn failed_preservation_keeps_history_and_settings() {
+        let mut app = transition_fixture();
+        let before = app.cfg.clone();
+        app.ring.lock().push_video(crate::ring::Packet { pts: 0, key: true, data: vec![1, 2, 3] });
+        app.pending_apply = Some(Config { fps: 30, ..before.clone() });
+        app.checkpoint.spawn(|| Err("disk unavailable".into()), || {}).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while app.apply_completion.is_none() && std::time::Instant::now() < end {
+            app.poll_work();
+            std::thread::yield_now();
+        }
+        assert_eq!(app.cfg, before);
+        assert_eq!(app.ring.lock().bytes(), 3);
+        assert_eq!(app.capture_state, CaptureState::Active);
+        assert!(!app.restart_after_stop);
+        assert!(app.apply_completion.as_ref().is_some_and(|r| r.is_err()));
+    }
+    #[test]
+    fn manual_stop_cancels_pending_restart() {
+        let mut app = transition_fixture();
+        app.pending_apply = Some(app.cfg.clone());
+        app.restart_after_stop = true;
+        app.stop_capture();
+        assert!(app.pending_apply.is_none());
+        assert!(!app.restart_after_stop);
+        assert_eq!(app.capture_state, CaptureState::Stopped);
+    }
 
     #[test]
     fn folder_action_releases_app_before_shell_reentry() {
@@ -1098,6 +1268,10 @@ mod integration_tests {
             pipeline: None,
             capture_state: CaptureState::Stopped,
             capture_stop: None,
+            restart_after_stop: false,
+            checkpoint: Jobs::new(1),
+            pending_apply: None,
+            apply_completion: None,
             icons: TrayIcons::new(),
             showing_error: false,
             taskbar_created: 0,

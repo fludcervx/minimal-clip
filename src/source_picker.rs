@@ -102,6 +102,7 @@ struct Picker {
     selected: Option<usize>,
     previews: Vec<Preview>,
     preview_ready: [bool; 6],
+    audio: bool,
 }
 static STATE: UiCell<RefCell<Option<Picker>>> = UiCell::new(RefCell::new(None));
 
@@ -201,7 +202,7 @@ impl Picker {
             let _ = EnableWindow(ctl(self.hwnd, PREV), self.page > 0);
             let _ = EnableWindow(ctl(self.hwnd, NEXT), self.page + 1 < pages);
             let _ = EnableWindow(ctl(self.hwnd, USE), selected.is_some());
-            let _ = ShowWindow(ctl(self.hwnd, FOLLOW), if self.screens { SW_HIDE } else { SW_SHOW });
+            let _ = ShowWindow(ctl(self.hwnd, FOLLOW), if self.screens || self.audio { SW_HIDE } else { SW_SHOW });
             for id in [WINDOWS, SCREENS] {
                 let _ = InvalidateRect(Some(ctl(self.hwnd, id)), None, false);
             }
@@ -253,11 +254,19 @@ impl Picker {
                     right: rc.right - self.px(8),
                     bottom: rc.top + self.px(116),
                 };
-                FillRect(dc, &preview, self.palette.background);
-                if !self.preview_ready[(id - CARD) as usize] {
+                if !self.audio {
+                    FillRect(dc, &preview, self.palette.background);
+                }
+                if !self.audio && !self.preview_ready[(id - CARD) as usize] {
                     draw_text(
                         dc,
-                        if self.screens { "Entire screen" } else { "Preview unavailable" },
+                        if self.audio {
+                            "App audio"
+                        } else if self.screens {
+                            "Entire screen"
+                        } else {
+                            "Preview unavailable"
+                        },
                         preview,
                         self.palette.dim_text,
                     );
@@ -267,9 +276,9 @@ impl Picker {
                     &source.title(),
                     RECT {
                         left: rc.left + self.px(9),
-                        top: rc.top + self.px(119),
+                        top: rc.top + self.px(if self.audio { 12 } else { 119 }),
                         right: rc.right - self.px(9),
-                        bottom: rc.top + self.px(142),
+                        bottom: rc.top + self.px(if self.audio { 42 } else { 142 }),
                     },
                     color,
                 );
@@ -278,7 +287,7 @@ impl Picker {
                     &source.detail(),
                     RECT {
                         left: rc.left + self.px(9),
-                        top: rc.top + self.px(142),
+                        top: rc.top + self.px(if self.audio { 46 } else { 142 }),
                         right: rc.right - self.px(9),
                         bottom: rc.bottom - self.px(5),
                     },
@@ -319,6 +328,31 @@ fn draw_text(dc: HDC, value: &str, mut rect: RECT, color: windows::Win32::Founda
 }
 
 pub fn open(owner: HWND, cfg: Config, dpi: u32, font: HFONT) {
+    open_kind(owner, cfg, dpi, font, false);
+}
+pub fn open_audio(owner: HWND, cfg: Config, dpi: u32, font: HFONT) {
+    open_kind(owner, cfg, dpi, font, true);
+}
+fn discover_audio() -> Vec<Source> {
+    let processes = crate::util::processes();
+    let mut apps = crate::audio::apps_with_audio();
+    // An idle Discord/music window can be approved before it makes sound.
+    apps.extend(capture::list_windows().into_iter().map(|w| w.program));
+    apps.sort_by_key(|e| e.to_lowercase());
+    apps.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    apps.into_iter()
+        .map(|program| {
+            let pid = processes.iter().find(|p| p.exe.eq_ignore_ascii_case(&program)).map_or(0, |p| p.pid);
+            Source::Window(capture::WindowInfo {
+                hwnd: 0,
+                pid,
+                title: crate::rt::path::file_stem(&program).to_string(),
+                program,
+            })
+        })
+        .collect()
+}
+fn open_kind(owner: HWND, cfg: Config, dpi: u32, font: HFONT, audio: bool) {
     if let Some(hwnd) = window() {
         unsafe {
             let _ = SetForegroundWindow(hwnd);
@@ -336,7 +370,8 @@ pub fn open(owner: HWND, cfg: Config, dpi: u32, font: HFONT) {
         RegisterClassW(&class);
         let style = WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
         let px = |v| v * dpi as i32 / 96;
-        let mut rect = RECT { left: 0, top: 0, right: px(720), bottom: px(656) };
+        let offset = if audio { 160 } else { 0 };
+        let mut rect = RECT { left: 0, top: 0, right: px(720), bottom: px(656 - offset) };
         let _ = AdjustWindowRectExForDpi(&mut rect, style, false, WS_EX_CONTROLPARENT, dpi);
         let mut owner_rect = RECT::default();
         let _ = GetWindowRect(owner, &mut owner_rect);
@@ -393,7 +428,7 @@ pub fn open(owner: HWND, cfg: Config, dpi: u32, font: HFONT) {
         let button = |id, value, x, y, width, height| {
             create(id, w!("BUTTON"), value, BS_OWNERDRAW as u32 | WS_TABSTOP.0, x, y, width, height)
         };
-        create(-1, w!("STATIC"), "Choose what to record", 0, 24, 16, 660, 26);
+        create(-1, w!("STATIC"), if audio { "Add app audio" } else { "Choose what to record" }, 0, 24, 16, 660, 26);
         button(WINDOWS, "Windows / apps", 24, 60, 206, 32);
         button(SCREENS, "Screens", 240, 60, 160, 32);
         button(REFRESH, "Refresh", 580, 60, 116, 32);
@@ -405,9 +440,16 @@ pub fn open(owner: HWND, cfg: Config, dpi: u32, font: HFONT) {
             Some(LPARAM(w!("Find a window or app...").as_ptr() as isize)),
         );
         for slot in 0..6 {
-            button(CARD + slot, "", 24 + slot % 3 * 224, 154 + slot / 3 * 178, 212, 166);
+            button(
+                CARD + slot,
+                "",
+                24 + slot % 3 * 224,
+                154 + slot / 3 * if audio { 104 } else { 178 },
+                212,
+                if audio { 92 } else { 166 },
+            );
         }
-        create(STATUS, w!("STATIC"), "", 0, 24, 514, 672, 24);
+        create(STATUS, w!("STATIC"), "", 0, 24, 514 - offset, 672, 24);
         create(
             FOLLOW,
             w!("BUTTON"),
@@ -427,18 +469,22 @@ pub fn open(owner: HWND, cfg: Config, dpi: u32, font: HFONT) {
         create(
             -1,
             w!("STATIC"),
-            "Use source adds a draft. Apply in the main window to start using it.",
+            if audio {
+                "Add audio adds a draft. Apply in the main window to record it."
+            } else {
+                "Use source adds a draft. Apply in the main window to start using it."
+            },
             0,
             24,
-            576,
+            576 - offset,
             672,
             24,
         );
-        button(PREV, "Previous", 24, 612, 108, 30);
-        button(NEXT, "Next", 142, 612, 108, 30);
-        button(CANCEL, "Cancel", 442, 612, 110, 30);
-        button(USE, "Use source", 566, 612, 130, 30);
-        let sources = discover();
+        button(PREV, "Previous", 24, 612 - offset, 108, 30);
+        button(NEXT, "Next", 142, 612 - offset, 108, 30);
+        button(CANCEL, "Cancel", 442, 612 - offset, 110, 30);
+        button(USE, "Use source", 566, 612 - offset, 130, 30);
+        let sources = if audio { discover_audio() } else { discover() };
         let selected = sources.iter().position(|s| match s {
             Source::Window(w) => {
                 w.program.eq_ignore_ascii_case(&cfg.capture_program)
@@ -455,11 +501,12 @@ pub fn open(owner: HWND, cfg: Config, dpi: u32, font: HFONT) {
                 palette,
                 sources,
                 rows: Vec::new(),
-                screens: cfg.capture_program.is_empty(),
+                screens: !audio && cfg.capture_program.is_empty(),
                 page: 0,
                 selected,
                 previews: Vec::new(),
                 preview_ready: [false; 6],
+                audio,
             })
         });
         STATE.with(|s| {
@@ -467,6 +514,18 @@ pub fn open(owner: HWND, cfg: Config, dpi: u32, font: HFONT) {
                 s.rebuild();
             }
         });
+        if audio {
+            let _ = SetWindowTextW(hwnd, w!("Add app audio"));
+            text(hwnd, WINDOWS, "Available app audio");
+            text(hwnd, USE, "Add audio");
+            let _ = ShowWindow(ctl(hwnd, SCREENS), SW_HIDE);
+            STATE.with(|s| {
+                if let Some(s) = s.borrow_mut().as_mut() {
+                    s.selected = None;
+                    s.rebuild();
+                }
+            });
+        }
         let _ = EnableWindow(owner, false);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
@@ -574,6 +633,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                 return LRESULT(0);
             }
             if id == USE {
+                let audio_source = STATE.with(|state| {
+                    let state = state.borrow();
+                    let s = state.as_ref()?;
+                    if !s.audio {
+                        return None;
+                    }
+                    match s.sources.get(s.selected?)? {
+                        Source::Window(w) => Some(w.program.clone()),
+                        _ => None,
+                    }
+                });
+                if let Some(exe) = audio_source {
+                    if !crate::util::processes().iter().any(|p| p.exe.eq_ignore_ascii_case(&exe)) {
+                        text(hwnd, STATUS, "This app has closed. Open it and Refresh.");
+                        return LRESULT(0);
+                    }
+                    close();
+                    crate::settings::choose_audio_source(&exe);
+                    return LRESULT(0);
+                }
                 let choice = STATE.with(|s| {
                     let s = s.borrow();
                     let s = s.as_ref()?;
@@ -627,7 +706,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                         s.selected = None;
                     }
                     REFRESH => {
-                        s.sources = discover();
+                        s.sources = if s.audio { discover_audio() } else { discover() };
                         s.selected = None;
                         s.page = 0;
                     }

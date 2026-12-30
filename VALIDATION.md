@@ -1,15 +1,22 @@
 # Validation and known limits
 
-Version 0.5.5: 52 default tests passed; 19 native/device tests are opt-in.
+Version 0.5.6: 56 default tests passed; native/device checks are opt-in.
 
-A Windows desktop test exercised the actual Save clip button against a disposable animated window. The resulting MP4 decoded, played in Windows Media Player and appeared with a thumbnail in the Library. The public 0.5.3 ZIP was downloaded into a fresh folder, its published SHA256 verified, and its exact executable exercised through Save clip, Library thumbnail and moving playback. The new visual chooser was also exercised in a 0.5.4 development build through source selection, Apply, Save clip and Library thumbnail. Test settings were restored byte-for-byte; only a silent disposable source was recorded.
+Verified on a Windows desktop:
+- Real Save clip, local MP4 decoding/playback and Library thumbnail flow.
+- Applying an appearance-only change during live capture retained replay and did not show a restart dialog.
+- Save replay and apply produced a full available-buffer MP4 before the frame-rate change. Both video and audio decoded, and capture resumed. The UI remained responsive.
+- Missing saved targets wait without repeated capture-device attempts; Stop cancels waiting and pending restarts.
+- Native audio cards, mute, device-page navigation and draft isolation.
 
-Tab switching now batches control visibility and redraws the content area. Native checks covered settings drafts and page transitions. High-frame-rate flicker measurements and broad hardware testing remain outstanding.
+Actual per-process audio was tested with two quiet synthetic tone apps through WASAPI, AAC, MP4 and decoding: the chosen app alone, both apps, chosen-app mute, extra app at 50%, and both muted. The default microphone connected and produced encoded packets in a separate in-memory check; no microphone file was saved. This does not certify physical microphone sound quality or every app/device.
 
-Capture depends on the source continuing to render. Minimized windows, protected video, browser background behavior, GPU/memory pressure and blocked drivers can interrupt capture. Long-session and multi-device audio-sync testing is incomplete.
+Regression checks cover failed preservation retaining settings/history, manual Stop overriding pending changes, nonblocking stop-worker polling, appearance-only restart detection, independent replay durations, source identity and existing lifecycle/file ownership rules.
 
-The Library is read-only and scans a bounded set of local MP4s. Windows thumbnail providers may be unavailable or slow; unsupported files show a fallback.
+The preservation file is a snapshot of available history at confirmation. It is not continuous crash recovery, automatic stitching, or recovery of missing frames. Save failure prevents that requested settings change. Current session recordings finish normally. Levels affect new audio; buffered audio stays as recorded.
 
-Release packages include license notices and are checked for accidental local settings, recordings, credentials and builder paths. These checks are not a complete security audit or antivirus certification. Builds are unsigned; an earlier download antivirus alert remains unresolved. No online updater is included.
+Capture depends on the source continuing to render. Minimized/protected content, background throttling, memory/GPU pressure and blocked drivers can interrupt it. Moving shutdown off the UI thread does not make a blocked driver cancelable. Exact targets persist by program/title; app following intentionally chooses one available window. Browser audio can include other windows sharing a process.
 
-The visual source chooser keeps its browsing state separate from saved settings. Cancel/Escape discard the selection; Use source updates only a draft. Exact-window cards reject duplicate program/title identities rather than claiming PID-specific persistence. App following intentionally chooses one available window. Native regressions cover filtering, cleared hidden-card regions, stale-source rejection, source identity, rounded controls, owner shutdown and draft preservation. Window previews use up to six DWM thumbnails on the current page and release them when changed/closed. Screen cards show display identity/resolution rather than live desktop previews. Missing, protected or minimized windows may have no preview. Multi-monitor hot-plug and broad accessibility/device testing remain incomplete.
+Short synthetic resource measurements are local acceptance evidence, not game-performance certification. Replay RAM scales with bitrate and history; GPU memory and broad hardware behavior were not certified.
+
+The Library remains read-only and uses Windows thumbnail providers. Source preview availability depends on Windows. Multi-monitor hot-plug, broad accessibility and clean-VM testing remain incomplete. Builds are unsigned; prior antivirus download reports are not conclusively resolved. No online updater is included.

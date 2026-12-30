@@ -384,15 +384,9 @@ impl Config {
     pub fn capture_settings_differ(&self, other: &Config) -> bool {
         self.capture_program != other.capture_program
             || self.capture_title != other.capture_title
-            || (self.monitor, self.resolution, self.fps, self.bitrate_mbps, self.capture_cursor, self.keep_stretched)
-                != (
-                    other.monitor,
-                    other.resolution,
-                    other.fps,
-                    other.bitrate_mbps,
-                    other.capture_cursor,
-                    other.keep_stretched,
-                )
+            || (self.capture_program.is_empty() && other.capture_program.is_empty() && self.monitor != other.monitor)
+            || (self.resolution, self.fps, self.bitrate_mbps, self.capture_cursor, self.keep_stretched)
+                != (other.resolution, other.fps, other.bitrate_mbps, other.capture_cursor, other.keep_stretched)
             || !self.audio_config().routing_eq(&other.audio_config())
     }
 
@@ -577,6 +571,20 @@ fn parse_string_array(value: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appearance_and_inactive_monitor_do_not_restart_window_capture() {
+        let mut a = Config { capture_program: "game.exe".into(), capture_title: "Game".into(), ..Config::default() };
+        let mut b = a.clone();
+        b.theme = Theme::Copper;
+        b.accent = "#8B7CFF".into();
+        b.glass_tint = 25;
+        b.monitor = 99;
+        assert!(!a.capture_settings_differ(&b));
+        a.capture_program.clear();
+        b.capture_program.clear();
+        assert!(a.capture_settings_differ(&b), "screen capture still needs a monitor change restart");
+    }
 
     #[test]
     fn saved_profiles_persist_and_do_not_restart_capture_by_themselves() {

@@ -149,6 +149,10 @@ impl Ring {
     pub fn bytes(&self) -> usize {
         self.bytes
     }
+    #[cfg(test)]
+    pub fn audio_packet_count(&self) -> usize {
+        self.audio.iter().map(|a| a.len()).sum()
+    }
 
     /// How many seconds of video are buffered right now.
     pub fn seconds(&self) -> u32 {

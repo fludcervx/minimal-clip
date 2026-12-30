@@ -397,6 +397,26 @@ pub fn run(
     }
     while !stop.load(Ordering::Relaxed) {
         target_pid.store(0, Ordering::Release);
+        if !cfg.program.is_empty()
+            && !list_windows().iter().any(|w| {
+                w.program.eq_ignore_ascii_case(&cfg.program)
+                    && (cfg.title.is_empty() || w.title == cfg.title)
+                    && !unsafe {
+                        windows::Win32::UI::WindowsAndMessaging::IsIconic(windows::Win32::Foundation::HWND(w.hwnd as _))
+                    }
+                    .as_bool()
+            })
+        {
+            health.lock().phase = crate::capture_health::Phase::Waiting;
+            *status.lock() = "Waiting for the selected app · open/restore it or choose another source".into();
+            for _ in 0..10 {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                crate::rt::thread::sleep_ms(100);
+            }
+            continue;
+        }
         health.lock().begin_attempt();
         *status.lock() = "Starting capture...".into();
         match session(&cfg, &ring, &stop, &status, &target_pid, &health) {
@@ -824,7 +844,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "initializes the native device for an unavailable source; opens no windows and captures no media"]
+    #[ignore = "waits for an unavailable source without creating a capture device; checks stop responsiveness"]
     fn stop_cancels_recovery_without_resuming() {
         let ring = Arc::new(Mutex::new(Ring::new(30)));
         let stop = Arc::new(AtomicBool::new(false));
@@ -846,14 +866,18 @@ mod tests {
             std::thread::spawn(move || run(cfg, r, s, text, p, h))
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        while health.lock().phase != crate::capture_health::Phase::Recovering {
+        while health.lock().phase != crate::capture_health::Phase::Waiting {
             if std::time::Instant::now() >= deadline {
                 stop.store(true, Ordering::Relaxed);
                 worker.join().unwrap();
-                panic!("Recovery not reached: {}", *status.lock());
+                panic!("Waiting not reached: {}", *status.lock());
             }
             crate::rt::thread::sleep_ms(20);
         }
+        let waiting = status.lock().clone();
+        crate::rt::thread::sleep_ms(1200);
+        assert_eq!(*status.lock(), waiting, "waiting must not flicker through reconnect attempts");
+        assert_eq!(health.lock().phase, crate::capture_health::Phase::Waiting);
         stop.store(true, Ordering::Relaxed);
         let stopped = std::time::Instant::now();
         worker.join().unwrap();

@@ -118,3 +118,11 @@ UI-owned polling runs once per second only when auto-selection is enabled. Stop/
 The chooser discovers current-machine windows and screens when opened or explicitly refreshed. It does not start a capture pipeline or persist a source. Search and paging operate on its own snapshot; changing a tab/search/page clears selection. Cancel, Escape and owner shutdown discard it and release every DWM thumbnail. Up to six current-page window previews use the compositor; screen cards show display identity and resolution.
 
 Use source revalidates the chosen window handle/process/title or current monitor identity. A closed or changed source requires refresh instead of silently selecting another window or the desktop. Confirmation updates source fields and manual lock in the main settings draft only. Apply remains the persistence/restart boundary, including the existing replay-loss confirmation. Exact-window/program persistence semantics and audio-following policy are unchanged.
+
+## Preserve before applying capture changes
+
+Source/format/audio-route changes offer Save replay and apply, Apply without saving, and Cancel. Save replay snapshots the full available history at confirmation and queues one owned save job. Pending configuration is not committed until the MP4 save succeeds. Failure keeps the previous settings/history; an already accepted file write is drained on Stop/Exit. Manual Stop/Exit cancel pending configuration and any automatic restart. Appearance and level-only changes do not need capture restart.
+
+The stop worker owns pipeline shutdown. UI polling joins it only after completion, finishes active session recording first, clears old replay after producers stop, and then starts the new pipeline unless canceled. A blocked driver may delay completion but must not block the UI polling path. This is not power-loss/crash recovery or automatic clip stitching.
+
+Missing window targets enter Waiting before creating a capture device. A periodic source-discovery check allows the selected app to return, without presenting each absence as a capture failure. Audio extras still follow their explicit choices; followed-app audio requires the video PID.
