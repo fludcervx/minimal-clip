@@ -93,6 +93,7 @@ const ID_HISTORY_SLIDER: i32 = 260;
 const ID_SAVE_SLIDER: i32 = 261;
 const ID_HISTORY_VALUE: i32 = 262;
 const ID_SAVE_VALUE: i32 = 263;
+const ID_CHOOSE_SOURCE: i32 = 264;
 const ID_TARGET_WINDOW: i32 = 138;
 const ID_TARGET_REFRESH: i32 = 139;
 const ID_TARGET_HINT: i32 = 140;
@@ -609,6 +610,42 @@ mod integration_tests {
     }
 
     #[test]
+    #[ignore = "opens the visual source picker and verifies cancellation and source-only drafts"]
+    fn visual_source_picker_cancel_and_draft_are_explicit() {
+        let cfg = Config { source_locked: false, theme: Theme::Copper, ..Config::default() };
+        open(cfg.clone());
+        let root = window().unwrap();
+        unsafe {
+            SendMessageW(root, WM_COMMAND, Some(WPARAM(ID_CHOOSE_SOURCE as usize)), None);
+        }
+        assert!(crate::source_picker::window().is_some());
+        assert!(!unsafe { IsWindowEnabled(root) }.as_bool());
+        crate::source_picker::close();
+        assert!(unsafe { IsWindowEnabled(root) }.as_bool());
+        STATE.with(|state| assert_eq!(state.borrow().as_ref().unwrap().read(), cfg));
+        let target =
+            capture::WindowInfo { hwnd: 0, pid: 1, title: "Disposable source".into(), program: "fixture.exe".into() };
+        choose_source(Some(target.clone()), false, None);
+        STATE.with(|state| {
+            let state = state.borrow();
+            let form = state.as_ref().unwrap();
+            let draft = form.read();
+            let mut expected = cfg.clone();
+            expected.capture_program = target.program.clone();
+            expected.capture_title = target.title.clone();
+            expected.source_locked = true;
+            assert_eq!(draft, expected);
+            assert_eq!(form.cfg, cfg, "selection must not persist or start capture");
+        });
+        choose_source(Some(target), true, None);
+        STATE.with(|state| assert!(state.borrow().as_ref().unwrap().read().capture_title.is_empty()));
+        unsafe {
+            DestroyWindow(root).unwrap();
+        }
+        assert!(crate::source_picker::window().is_none());
+    }
+
+    #[test]
     #[ignore = "opens native source controls and checks sorted window identity, program deduplication and screen visibility"]
     fn source_choices_keep_exact_identity() {
         unsafe {
@@ -627,7 +664,8 @@ mod integration_tests {
             let mut state = state.borrow_mut();
             let form = state.as_mut().unwrap();
             form.show_page(1);
-            assert!(unsafe { IsWindowVisible(item(root, ID_MONITOR)).as_bool() });
+            assert!(!unsafe { IsWindowVisible(item(root, ID_MONITOR)).as_bool() });
+            assert!(unsafe { IsWindowVisible(item(root, ID_CHOOSE_SOURCE)).as_bool() });
             assert!(!unsafe { IsWindowVisible(item(root, ID_TARGET_WINDOW)).as_bool() });
             form.windows = vec![
                 capture::WindowInfo { hwnd: 0, pid: 1, title: "Zulu project".into(), program: "alpha.exe".into() },
@@ -642,7 +680,7 @@ mod integration_tests {
             assert_eq!(chosen.capture_program, "alpha.exe");
             assert_eq!(chosen.capture_title, "Alpha document", "sorted label must still map to the right window");
             assert!(!unsafe { IsWindowVisible(item(root, ID_MONITOR)).as_bool() });
-            assert!(unsafe { IsWindowVisible(item(root, ID_TARGET_WINDOW)).as_bool() });
+            assert!(!unsafe { IsWindowVisible(item(root, ID_TARGET_WINDOW)).as_bool() });
             send(root, ID_TARGET_MODE, CB_SETCURSEL, 2, 0);
             form.populate_targets(&chosen);
             assert_eq!(send(root, ID_TARGET_WINDOW, CB_GETCOUNT, 0, 0), 2, "one row per program");
@@ -651,7 +689,7 @@ mod integration_tests {
             send(root, ID_TARGET_MODE, CB_SETCURSEL, 0, 0);
             form.update_dependent();
             assert!(form.read().capture_program.is_empty());
-            assert!(unsafe { IsWindowVisible(item(root, ID_MONITOR)).as_bool() });
+            assert!(!unsafe { IsWindowVisible(item(root, ID_MONITOR)).as_bool() });
             form.windows.clear();
             send(root, ID_TARGET_MODE, CB_SETCURSEL, 1, 0);
             form.populate_targets(&Config::default());
@@ -1340,7 +1378,8 @@ impl Settings {
             }
             send(self.hwnd, id, CB_SETDROPPEDWIDTH, s(760) as usize, 0);
         }
-        button(ID_TARGET_REFRESH, "Refresh", BS_PUSHBUTTON, (s(700), s(150), s(95), row_h));
+        button(ID_CHOOSE_SOURCE, "Choose screen or window...", BS_PUSHBUTTON, (x, s(182), s(565), row_h));
+        button(ID_TARGET_REFRESH, "Refresh", BS_PUSHBUTTON, (s(700), s(112), s(95), row_h));
         static_text(ID_TARGET_HINT, "", (x, s(218), s(565), s(46)));
         y = s(276);
         static_text(-1, "Replay buffer and Save last are on the Dashboard.", (x, y, s(560), row_h));
@@ -1539,7 +1578,7 @@ impl Settings {
         heading("Quick guide", x, s(24));
         static_text(
             ID_GUIDE_TEXT,
-            "Capture: choose Screen, Window or Program, then Apply. The Windows outline shows the chosen window.\r\n\r\nSave last chooses clip length within Replay buffer. Save clip makes an MP4; Start recording runs until stopped.\r\n\r\nAudio follows the chosen app. Optional mic/apps and levels affect recordings, not playback volume.\r\n\r\nRemember app saves an app profile after Apply. Use loads it into the draft. Manual choices lock the source.\r\n\r\nAuto follow is optional: highest-priority approved app wins after 3 seconds. Switching clears replay; recording, saving and open settings defer it. Stop stays stopped.\r\n\r\nClose hides to tray. Exit finishes files and quits.\r\n\r\nNo video? Open/restore your source. No sound? Check Audio. Save failed? Check folder/free space.\r\n\r\nAppearance: preset, optional hex accent and tint 0–100. Apply saves locally.",
+            "Capture: choose a window/app card or screen, then Use source and Apply. The Windows outline marks your window.\r\n\r\nSave last chooses clip length within Replay buffer. Save clip makes an MP4; Start recording runs until stopped.\r\n\r\nAudio follows the chosen app. Optional mic/apps and levels affect recordings, not playback volume.\r\n\r\nRemember app saves an app profile after Apply. Use loads it into the draft. Manual choices lock the source.\r\n\r\nAuto follow is optional: highest-priority approved app wins after 3 seconds. Switching clears replay; recording, saving and open settings defer it. Stop stays stopped.\r\n\r\nClose hides to tray. Exit finishes files and quits.\r\n\r\nNo video? Open/restore your source. No sound? Check Audio. Save failed? Check folder/free space.\r\n\r\nAppearance: preset, optional hex accent and tint 0–100. Apply saves locally.",
             (x, s(112), s(560), s(490)),
         );
         button(ID_GUIDE_BACK, "Back to Settings", BS_PUSHBUTTON, (x, s(614), s(200), s(36)));
@@ -1615,7 +1654,6 @@ impl Settings {
 
     fn apply_page_visibility(&self) {
         let page = self.page.get();
-        let window_mode = combo_index(self.hwnd, ID_TARGET_MODE) != 0;
         let cards = self.library.borrow().len();
         let offset = self.library_page.get() * 6;
         let mut changes = Vec::new();
@@ -1623,8 +1661,8 @@ impl Settings {
             unsafe {
                 let id = GetDlgCtrlID(hwnd);
                 let visible = match id {
-                    ID_MONITOR => page == 1 && !window_mode,
-                    ID_TARGET_WINDOW | ID_TARGET_REFRESH => page == 1 && window_mode,
+                    ID_MONITOR | ID_TARGET_WINDOW | ID_TARGET_REFRESH => false,
+                    ID_MODE_CHOICE..=242 => false,
                     ID_NEXT_METERS => page == 0 && self.live.borrow().2.len() > 3,
                     ID_CARD..=225 => page == 5 && offset + ((id - ID_CARD) as usize) < cards,
                     _ => group == PAGE_ALL || group == page,
@@ -1952,10 +1990,16 @@ impl Settings {
         let window_mode = combo_index(h, ID_TARGET_MODE) != 0;
         set_text(
             item(h, ID_TARGET_LABEL),
-            match combo_index(h, ID_TARGET_MODE) {
-                0 => "Screen to capture",
-                1 => "Window title and program",
-                _ => "Program to follow",
+            &if window_mode {
+                self.selected_window()
+                    .map(|w| format!("{} · {}", w.title, w.program))
+                    .unwrap_or_else(|| "Selected app unavailable · choose a running source".into())
+            } else {
+                let i = combo_index(h, ID_MONITOR);
+                self.monitors
+                    .get(i)
+                    .map(|m| format!("Screen {} · {} × {}", i + 1, m.width, m.height))
+                    .unwrap_or_else(|| "Choose an available screen".into())
             },
         );
         set_text(
@@ -2740,6 +2784,41 @@ fn apply_form(hwnd: HWND, close_after: bool) -> bool {
     }
 }
 
+/// Source chooser commits only the source fields to the settings draft.
+pub(crate) fn choose_source(target: Option<capture::WindowInfo>, follow: bool, monitor: Option<usize>) {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        let Some(s) = state.as_mut() else { return };
+        let mut draft = s.read();
+        if let Some(target) = target {
+            draft.capture_program = target.program.clone();
+            draft.capture_title = if follow { String::new() } else { target.title.clone() };
+            // Retain the freshly validated identity even if discovery races a title change.
+            s.windows = capture::list_windows();
+            s.windows.retain(|w| w.hwnd != target.hwnd);
+            s.windows.push(target);
+            send(s.hwnd, ID_TARGET_MODE, CB_SETCURSEL, if follow { 2 } else { 1 }, 0);
+            s.populate_targets(&draft);
+        } else if let Some(index) = monitor {
+            s.monitors = capture::list_monitors();
+            send(s.hwnd, ID_MONITOR, CB_RESETCONTENT, 0, 0);
+            for (row, m) in s.monitors.iter().enumerate() {
+                let label = wide(&format!("{} — {} × {}", m.name, m.width, m.height));
+                send(s.hwnd, ID_MONITOR, CB_ADDSTRING, 0, label.as_ptr() as isize);
+                send(s.hwnd, ID_MONITOR, CB_SETITEMDATA, row, row as isize);
+            }
+            send(s.hwnd, ID_TARGET_MODE, CB_SETCURSEL, 0, 0);
+            send(s.hwnd, ID_MONITOR, CB_SETCURSEL, index, 0);
+        } else {
+            return;
+        }
+        send(s.hwnd, ID_SOURCE_LOCK, BM_SETCHECK, 1, 0);
+        s.show_page(1);
+        s.update_dependent();
+        set_text(item(s.hwnd, ID_APPLIED), "Source chosen in draft. Apply changes to use it.");
+    });
+}
+
 fn refresh_targets(_hwnd: HWND) {
     let windows = capture::list_windows();
     STATE.with(|state| {
@@ -3308,7 +3387,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let id = (wparam.0 & 0xffff) as i32;
             let code = ((wparam.0 >> 16) & 0xffff) as u32;
             match id {
-                ID_CHANGE_SOURCE | ID_ADJUST_AUDIO => STATE.with(|state| {
+                ID_CHANGE_SOURCE | ID_CHOOSE_SOURCE => {
+                    let args = STATE.with(|state| state.borrow().as_ref().map(|s| (s.read(), s.dpi, s.font)));
+                    if let Some((cfg, dpi, font)) = args {
+                        crate::source_picker::open(hwnd, cfg, dpi, font);
+                    }
+                }
+                ID_ADJUST_AUDIO => STATE.with(|state| {
                     if let Some(s) = state.borrow().as_ref() {
                         s.show_page(if id == ID_CHANGE_SOURCE { 1 } else { 2 });
                     }
@@ -3627,6 +3712,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(1)
         }
         WM_DESTROY => {
+            crate::source_picker::close();
             if let Some(s) = STATE.with(|s| s.borrow_mut().take()) {
                 unsafe {
                     let _ = DeleteObject(s.font.into());
@@ -3660,6 +3746,9 @@ mod hotkey_box {
 
 /// Clearing focus is scoped to this application's message loop, never a mouse hook.
 pub fn pre_translate(msg: &MSG) -> bool {
+    if crate::source_picker::window().is_some() {
+        return crate::source_picker::pre_translate(msg);
+    }
     let mouse =
         matches!(msg.message, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN);
     let keyboard =

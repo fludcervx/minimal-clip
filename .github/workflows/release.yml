@@ -40,7 +40,7 @@ jobs:
 
           Saves local MP4 clips. No account or runtime installation required. Unsigned early release; no automatic updater.
 
-          This release includes batched tab redraws, thumbnail library, app profiles, independent replay/save durations and Fludworks appearance options. See README and VALIDATION for known limits.
+          This release includes a visual source chooser, thumbnail library, app profiles, independent replay/save durations and Fludworks appearance options. See README and VALIDATION for known limits.
           "@ | Set-Content release-notes.md
           gh release create $env:RELEASE_TAG Minimal-Clip-Windows-x64.zip SHA256SUMS.txt --verify-tag --title "Minimal Clip $env:RELEASE_TAG" --notes-file release-notes.md
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

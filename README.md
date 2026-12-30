@@ -9,7 +9,7 @@ Save the moment without leaving your game. Minimal Clip keeps a rolling replay b
 
 1. Download the ZIP and extract it to a folder.
 2. Open **minimal-clip.exe**.
-3. Choose your screen, window or program, then Apply.
+3. Click the **video source card**, pick a window/app card or a screen, then **Use source → Apply**.
 4. Choose how much history to keep and how much to save. Press **Save clip** when something happens.
 
 Clips go to **Videos → Minimal Clip** by default. Change the folder in Settings. Closing the window keeps the recorder in the tray; **Exit app** quits completely.
@@ -17,7 +17,7 @@ Clips go to **Videos → Minimal Clip** by default. Change the folder in Setting
 ## Features
 
 - Independent replay-buffer and saved-clip durations.
-- Screen, window and program capture, with the Windows selection outline.
+- A searchable visual window/app chooser with live previews, plus separate numbered screen cards. Optional app following handles changing window titles. The Windows selection outline stays enabled.
 - Audio that follows your chosen app, plus optional microphone and additional apps.
 - Saved app profiles and optional priority-based automatic selection.
 - Local thumbnail library with playback and Open folder.

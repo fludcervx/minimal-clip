@@ -28,6 +28,7 @@ mod record;
 mod ring;
 mod rt;
 mod settings;
+mod source_picker;
 #[cfg(test)]
 mod test_support;
 mod theme;
