@@ -63,6 +63,24 @@ fn visible_sources(sources: &[Source], screens: bool, query: &str) -> Vec<usize>
         .collect()
 }
 
+fn window_is_current(target: &capture::WindowInfo, current: &[capture::WindowInfo], follow: bool) -> bool {
+    let identity_exists = current.iter().any(|w| {
+        w.hwnd == target.hwnd
+            && w.pid == target.pid
+            && w.program.eq_ignore_ascii_case(&target.program)
+            && (follow || w.title == target.title)
+    });
+    // Persisted exact targets use program + title, not an HWND/PID. Do not
+    // imply that a card can distinguish two identical persisted identities.
+    identity_exists
+        && (follow
+            || current
+                .iter()
+                .filter(|w| w.program.eq_ignore_ascii_case(&target.program) && w.title == target.title)
+                .count()
+                == 1)
+}
+
 struct Preview(isize);
 impl Drop for Preview {
     fn drop(&mut self) {
@@ -565,18 +583,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                 });
                 if let Some((source, follow)) = choice {
                     let valid = match &source {
-                        Source::Window(w) => capture::list_windows().iter().any(|now| {
-                            now.hwnd == w.hwnd
-                                && now.pid == w.pid
-                                && now.program.eq_ignore_ascii_case(&w.program)
-                                && (follow || now.title == w.title)
-                        }),
+                        Source::Window(w) => window_is_current(w, &capture::list_windows(), follow),
                         Source::Screen { index, name, width, height } => capture::list_monitors()
                             .get(*index)
                             .is_some_and(|m| m.name == *name && m.width == *width && m.height == *height),
                     };
                     if !valid {
-                        text(hwnd, STATUS, "Source changed or closed. Refresh and choose it again.");
+                        text(
+                            hwnd,
+                            STATUS,
+                            "Source changed or closed, or its title is shared. Refresh or choose app following.",
+                        );
                         return LRESULT(0);
                     }
                     close();
@@ -628,6 +645,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_cards_reject_duplicate_titles_and_reused_handles() {
+        let a = capture::WindowInfo { hwnd: 10, pid: 1, title: "Game".into(), program: "game.exe".into() };
+        let b = capture::WindowInfo { hwnd: 20, pid: 2, ..a.clone() };
+        assert!(window_is_current(&a, &[a.clone()], false));
+        assert!(!window_is_current(&a, &[a.clone(), b], false));
+        assert!(window_is_current(&a, &[a.clone(), capture::WindowInfo { hwnd: 20, pid: 2, ..a.clone() }], true));
+        assert!(!window_is_current(&a, &[capture::WindowInfo { pid: 9, ..a.clone() }], false));
+        assert!(!window_is_current(&a, &[capture::WindowInfo { title: "Different".into(), ..a.clone() }], false));
+        assert!(window_is_current(&a, &[capture::WindowInfo { title: "Different".into(), ..a.clone() }], true));
+    }
     #[test]
     #[ignore = "opens the native chooser to check filtering, repaint, keyboard cancellation and owner shutdown"]
     fn native_filtering_clears_cards_and_selection() {
