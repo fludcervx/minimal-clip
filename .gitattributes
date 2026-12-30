@@ -7,3 +7,8 @@
 # Historical upstream marketing assets are not Minimal Clip screenshots.
 /docs/*.png export-ignore
 /docs/*.svg export-ignore
+
+# Local maintainer workflow and planning are not part of the public source.
+/AGENTS.md export-ignore
+/docs/github-publishing.md export-ignore
+/docs/product-roadmap.md export-ignore

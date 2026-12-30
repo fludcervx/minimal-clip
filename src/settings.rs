@@ -170,6 +170,70 @@ mod integration_tests {
     use super::*;
 
     #[test]
+    #[ignore = "opens native pages and checks that tab redraw stays inside the content pane"]
+    fn page_switch_preserves_shell_and_drafts() {
+        let cfg = Config { theme: Theme::Ink, ..Config::default() };
+        open(cfg.clone());
+        let root = window().unwrap();
+        for page in [1, 2, 3, 6, 0, 1, 0] {
+            unsafe {
+                let _ = UpdateWindow(root);
+                let _ = ValidateRect(Some(root), None);
+            }
+            STATE.with(|state| {
+                if let Some(form) = state.borrow().as_ref() {
+                    for &(child, _) in form.controls.borrow().iter() {
+                        unsafe {
+                            let _ = ValidateRect(Some(child), None);
+                        }
+                    }
+                }
+            });
+            STATE.with(|state| {
+                let state = state.borrow();
+                let form = state.as_ref().unwrap();
+                form.show_page(page);
+                assert_eq!(form.read(), cfg, "navigation must not alter settings");
+                let mut dirty = RECT::default();
+                assert!(unsafe { GetUpdateRect(root, Some(&mut dirty), false) }.as_bool());
+                assert!(
+                    dirty.left >= 200 * form.dpi as i32 / 96,
+                    "sidebar must not be erased on a tab change: {dirty:?}"
+                );
+                assert!(
+                    dirty.right <= 830 * form.dpi as i32 / 96,
+                    "inspector must not be erased on a tab change: {dirty:?}"
+                );
+                assert!(unsafe { IsWindowVisible(item(root, ID_NAV)) }.as_bool());
+                assert!(unsafe { IsWindowVisible(item(root, ID_INSPECTOR)) }.as_bool());
+                let control = match page {
+                    1 => ID_TARGET_LABEL,
+                    2 => ID_SYSTEM_AUDIO,
+                    3 => ID_FOLDER,
+                    6 => ID_PALETTE,
+                    _ => ID_SAVE,
+                };
+                assert!(
+                    unsafe { GetUpdateRect(item(root, control), None, false) }.as_bool(),
+                    "new page controls must receive their first repaint"
+                );
+            });
+        }
+        unsafe {
+            let _ = UpdateWindow(root);
+            let _ = ValidateRect(Some(root), None);
+        }
+        STATE.with(|state| state.borrow().as_ref().unwrap().show_page(0));
+        assert!(
+            !unsafe { GetUpdateRect(root, None, false) }.as_bool(),
+            "reselecting the current page must not erase it"
+        );
+        unsafe {
+            DestroyWindow(root).unwrap();
+        }
+    }
+
+    #[test]
     #[ignore = "opens native library and appearance controls with disposable files, without capture"]
     fn library_navigation_and_appearance_are_read_only_drafts() {
         unsafe {
@@ -1521,36 +1585,70 @@ impl Settings {
     }
 
     fn show_page(&self, page: usize) {
-        self.page.set(page);
-        for &(hwnd, group) in self.controls.borrow().iter() {
-            unsafe {
-                let id = GetDlgCtrlID(hwnd);
-                let has_card = if (ID_CARD..ID_CARD + 6).contains(&id) {
-                    self.library_page.get() * 6 + ((id - ID_CARD) as usize) < self.library.borrow().len()
-                } else {
-                    true
-                };
-                let _ =
-                    ShowWindow(hwnd, if (group == PAGE_ALL || group == page) && has_card { SW_SHOW } else { SW_HIDE });
+        let previous = self.page.replace(page);
+        if previous == page {
+            if page == 5 {
+                self.refresh_library();
             }
+            return;
         }
         self.update_dependent();
         unsafe {
-            for i in 0..6 {
-                let _ = InvalidateRect(Some(item(self.hwnd, ID_NAV + i)), None, false);
+            for (index, nav_page) in NAV_PAGES.iter().enumerate() {
+                if *nav_page == previous || *nav_page == page {
+                    let _ = InvalidateRect(Some(item(self.hwnd, ID_NAV + index as i32)), None, false);
+                }
             }
             let focus = GetFocus();
             if IsChild(self.hwnd, focus).as_bool() && !IsWindowVisible(focus).as_bool() {
                 let _ = SetFocus(Some(self.hwnd));
             }
-            let _ = InvalidateRect(Some(self.hwnd), None, true);
         }
+        self.invalidate_page();
         if page == 5 {
             self.refresh_library();
         } else {
             self.thumbnail_batch.borrow_mut().take();
         }
         self.sync_choices();
+    }
+
+    fn apply_page_visibility(&self) {
+        let page = self.page.get();
+        let window_mode = combo_index(self.hwnd, ID_TARGET_MODE) != 0;
+        let cards = self.library.borrow().len();
+        let offset = self.library_page.get() * 6;
+        let mut changes = Vec::new();
+        for &(hwnd, group) in self.controls.borrow().iter() {
+            unsafe {
+                let id = GetDlgCtrlID(hwnd);
+                let visible = match id {
+                    ID_MONITOR => page == 1 && !window_mode,
+                    ID_TARGET_WINDOW | ID_TARGET_REFRESH => page == 1 && window_mode,
+                    ID_NEXT_METERS => page == 0 && self.live.borrow().2.len() > 3,
+                    ID_CARD..=225 => page == 5 && offset + ((id - ID_CARD) as usize) < cards,
+                    _ => group == PAGE_ALL || group == page,
+                };
+                let was_visible = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0;
+                if was_visible != visible {
+                    changes.push((hwnd, visible));
+                }
+            }
+        }
+        apply_visibility_changes(&changes);
+    }
+
+    fn invalidate_page(&self) {
+        let scale = |v| v * self.dpi as i32 / 96;
+        let content = RECT { left: scale(200), top: 0, right: scale(830), bottom: scale(752) };
+        // Retain the surrounding acrylic and only recompose the changed page.
+        // Erasing this region is still necessary to remove old child corners.
+        unsafe {
+            // SWP_NOREDRAW also suppresses newly shown children's first paint.
+            // Include them in the same scoped invalidation, or stale old-page
+            // text can remain under the new controls.
+            let _ = RedrawWindow(Some(self.hwnd), Some(&content), None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+        }
     }
 
     fn refresh_library(&self) {
@@ -1653,9 +1751,7 @@ impl Settings {
         }
         // Hiding a clipped child does not erase the old rounded corner pixels
         // from an acrylic parent. Recompose the parent after page/scan changes.
-        unsafe {
-            let _ = InvalidateRect(Some(self.hwnd), None, true);
-        }
+        self.invalidate_page();
     }
     fn poll_thumbnails(&self) {
         if self.page.get() == 5
@@ -1870,13 +1966,7 @@ impl Settings {
                 _ => "Follows one available window of this program. Audio is separate. Save settings to use it.",
             },
         );
-        for (id, visible) in
-            [(ID_MONITOR, !window_mode), (ID_TARGET_WINDOW, window_mode), (ID_TARGET_REFRESH, window_mode)]
-        {
-            unsafe {
-                let _ = ShowWindow(item(h, id), if self.page.get() == 1 && visible { SW_SHOW } else { SW_HIDE });
-            }
-        }
+        self.apply_page_visibility();
         let selected = send(h, ID_APP_TRACKS, LB_GETCURSEL, 0, 0);
         let selected_valid = usize::try_from(selected)
             .ok()
@@ -1902,6 +1992,37 @@ impl Settings {
             unsafe {
                 let _ = EnableWindow(item(h, id), on);
             }
+        }
+    }
+}
+
+fn apply_visibility_changes(changes: &[(HWND, bool)]) {
+    if changes.is_empty() {
+        return;
+    }
+    let flags = |visible| {
+        SWP_NOMOVE
+            | SWP_NOSIZE
+            | SWP_NOZORDER
+            | SWP_NOACTIVATE
+            | SWP_NOREDRAW
+            | if visible { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW }
+    };
+    unsafe {
+        let mut deferred = BeginDeferWindowPos(changes.len() as i32).ok();
+        for &(hwnd, visible) in changes {
+            deferred = deferred.and_then(|batch| DeferWindowPos(batch, hwnd, None, 0, 0, 0, 0, flags(visible)).ok());
+            if deferred.is_none() {
+                break;
+            }
+        }
+        if deferred.is_some_and(|batch| EndDeferWindowPos(batch).is_ok()) {
+            return;
+        }
+        // Keep the final visibility correct if Windows cannot allocate a batch.
+        // Painting stays deferred until the caller invalidates the page once.
+        for &(hwnd, visible) in changes {
+            let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, flags(visible));
         }
     }
 }

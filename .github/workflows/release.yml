@@ -1,0 +1,46 @@
+name: Windows release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Stable Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt
+      - name: Check version and format
+        shell: pwsh
+        run: |
+          $version = (Select-String '^version = "([^"]+)"' Cargo.toml | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($env:RELEASE_TAG -ne "v$version") { throw 'Tag does not match package version.' }
+          cargo +stable fmt --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+      - name: Test and package
+        shell: pwsh
+        run: ./Publish.ps1 -NoDesktopShortcut
+      - name: Publish portable download
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          Copy-Item 'outputs/Share/Minimal Clip.zip' Minimal-Clip-Windows-x64.zip
+          $hash = (Get-FileHash Minimal-Clip-Windows-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  Minimal-Clip-Windows-x64.zip" | Set-Content SHA256SUMS.txt -Encoding ascii
+          @"
+          Portable Windows x64 release. Download **Minimal-Clip-Windows-x64.zip**, extract it, and open **minimal-clip.exe**.
+
+          Saves local MP4 clips. No account or runtime installation required. Unsigned early release; no automatic updater.
+
+          This release includes batched tab redraws, thumbnail library, app profiles, independent replay/save durations and Fludworks appearance options. See README and VALIDATION for known limits.
+          "@ | Set-Content release-notes.md
+          gh release create $env:RELEASE_TAG Minimal-Clip-Windows-x64.zip SHA256SUMS.txt --verify-tag --title "Minimal Clip $env:RELEASE_TAG" --notes-file release-notes.md
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

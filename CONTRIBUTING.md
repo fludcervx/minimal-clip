@@ -8,6 +8,7 @@ Native ignored tests can open windows, change foreground or capture disposable m
 
 For source/profile work, test exact-window identity, program title changes, missing/ambiguous targets, priority, debounce, source lock, Stop/Exit, active recordings, saves, settings drafts and persistence failure. Auto selection must never switch to screen capture as a fallback or resume a manually stopped recorder. Windows capture borders stay enabled. Preserve keyboard/accessibility behavior and user-selected appearance tokens.
 
-For PRs, describe the user-visible trigger/change, validation and remaining limits. Mark device/UI tests that were not run. Don't attach unredacted logs or real recordings by default. Build automation has read-only repository permissions and does not publish releases.
+For PRs, describe the user-visible trigger/change, validation and remaining limits. Mark device/UI tests that were not run. Don't attach unredacted logs or real recordings by default. Pull-request builds have read-only permissions. Version tags publish portable Windows releases after the checks pass.
 
 See docs/operations-contract.md for owned-operation and shutdown contracts. Publish.ps1 synchronizes local artifacts only; remote releases require explicit maintainer action.
+
